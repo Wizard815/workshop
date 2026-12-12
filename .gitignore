@@ -1,4 +1,4 @@
-workshop
+/workshop
 /data/
 *.test
 .env
