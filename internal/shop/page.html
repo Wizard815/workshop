@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workshop</title>
+<style>
+:root { --bg:#f6f3ee; --card:#fff; --ink:#22201c; --muted:#6d675e; --line:#e2dcd2; --accent:#2f6b5a; --bad:#a3392b; --warn:#9a6a12; --ok:#2f6b5a; --mono: ui-monospace, SFMono-Regular, Menlo, monospace; }
+@media (prefers-color-scheme: dark) { :root { --bg:#171614; --card:#201f1c; --ink:#ece8e1; --muted:#a39d93; --line:#34312c; --accent:#6fb39c; --bad:#e0796a; --warn:#d9a94a; --ok:#6fb39c; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 15px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+header { display:flex; align-items:center; gap:16px; padding:14px 22px; border-bottom:1px solid var(--line); }
+header h1 { font-size:19px; margin:0; letter-spacing:.2px; }
+header .sp { flex:1; }
+main { max-width:1180px; margin:0 auto; padding:18px 22px 60px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+.row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+button, .btn { font:inherit; border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:8px; padding:8px 14px; min-height:40px; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; }
+button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+button.danger { color:var(--bad); }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible { outline:3px solid #c9a227; outline-offset:2px; }
+input, select, textarea { font:inherit; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; min-height:40px; }
+textarea { font-family:var(--mono); font-size:13px; width:100%; min-height:70px; }
+label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--muted); }
+label.check { flex-direction:row; align-items:center; gap:8px; color:var(--ink); }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:top; font-size:14px; }
+th { color:var(--muted); font-weight:500; font-size:12px; text-transform:uppercase; letter-spacing:.4px; }
+tr.click { cursor:pointer; } tr.click:hover td { background:color-mix(in srgb, var(--accent) 6%, transparent); }
+.badge { display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px; border:1px solid currentColor; white-space:nowrap; }
+.passed, .ready { color:var(--ok); } .failed, .error, .timeout { color:var(--bad); } .running, .starting, .waiting, .queued, .paused { color:var(--warn); } .cancelled, .ended { color:var(--muted); }
+.muted { color:var(--muted); } .mono { font-family:var(--mono); font-size:13px; }
+pre.log { background:#151412; color:#e7e2d8; padding:12px; border-radius:8px; max-height:520px; overflow:auto; font:12.5px/1.45 var(--mono); white-space:pre-wrap; word-break:break-word; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:12px; }
+.kv { display:grid; grid-template-columns:150px 1fr; gap:6px 12px; font-size:14px; } .kv div:nth-child(odd) { color:var(--muted); }
+.meter { height:8px; background:var(--line); border-radius:99px; overflow:hidden; } .meter > i { display:block; height:100%; background:var(--accent); }
+.hidden { display:none !important; }
+.err { color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Workshop</h1>
+  <span class="muted" id="who"></span>
+  <span class="sp"></span>
+  <button id="newBtn" class="primary hidden" aria-expanded="false">New run</button>
+  <button id="logoutBtn" class="hidden">Log out</button>
+</header>
+<main>
+  <section id="login" class="card hidden" aria-labelledby="lh">
+    <h2 id="lh" style="margin-top:0">Log in</h2>
+    <form id="loginForm" class="row">
+      <label style="flex:1">Workshop key (WORKSHOP_TOKEN)<input id="tok" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Log in</button>
+    </form>
+    <p id="loginErr" class="err" role="status" aria-live="polite"></p>
+  </section>
+
+  <section id="new" class="card hidden" aria-labelledby="nh">
+    <h2 id="nh" style="margin-top:0">New run</h2>
+    <form id="newForm">
+      <div class="grid">
+        <label>Named test<select id="f_test"><option value="">none</option></select></label>
+        <label>Image<input id="f_image" placeholder="debian:bookworm-slim"></label>
+        <label>CPUs<input id="f_cpus" type="number" step="0.5" min="0.5" placeholder="1"></label>
+        <label>Memory (MB)<input id="f_mem" type="number" min="64" placeholder="1024"></label>
+        <label>/dev/shm (MB)<input id="f_shm" type="number" min="0" placeholder="256"></label>
+        <label>GPU<select id="f_gpu"><option value="">none</option></select></label>
+        <label>Minutes<input id="f_min" type="number" min="1" placeholder="15"></label>
+        <label>Backend<select id="f_backend"><option>auto</option><option>local</option><option>forge</option></select></label>
+      </div>
+      <div class="grid" style="margin-top:12px">
+        <label style="grid-column:span 2">Packages (space-separated)<input id="f_pkgs" placeholder="curl jq"></label>
+        <label style="grid-column:span 2">Repo on the forge (owner/name)<input id="f_repo" placeholder="wizard/myapp"></label>
+      </div>
+      <label style="margin-top:12px">Setup (sh, runs first)<textarea id="f_setup"></textarea></label>
+      <label style="margin-top:12px">Command (sh). Results go in /work/out<textarea id="f_cmd" placeholder="make test"></textarea></label>
+      <div class="row" style="margin-top:12px">
+        <label class="check"><input id="f_net" type="checkbox" checked> Network</label>
+        <label class="check"><input id="f_keep" type="checkbox"> Keep as a workspace</label>
+        <span class="sp" style="flex:1"></span>
+        <button type="submit" class="primary">Start</button>
+      </div>
+      <p id="newErr" class="err" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
+  <section id="list" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div style="flex:1;min-width:240px">
+          <div class="muted" style="font-size:13px" id="budgetText">Workshop's Docker</div>
+          <div class="meter" aria-hidden="true"><i id="budgetBar" style="width:0"></i></div>
+        </div>
+        <label>Caller<select id="filterCaller"><option value="">everyone</option></select></label>
+        <label>State<select id="filterState"><option value="">any</option><option value="active">going</option><option>passed</option><option>failed</option></select></label>
+      </div>
+    </div>
+    <div class="card" style="padding:4px 8px">
+      <table aria-describedby="runsStatus">
+        <thead><tr><th>Run</th><th>State</th><th>Caller</th><th>What</th><th>Where</th><th>Size</th><th>When</th></tr></thead>
+        <tbody id="runs"></tbody>
+      </table>
+      <p id="runsStatus" class="muted" role="status" aria-live="polite" style="padding:8px"></p>
+    </div>
+  </section>
+
+  <section id="detail" class="hidden">
+    <div class="row" style="margin-bottom:12px"><a class="btn" href="/" id="back">← All runs</a><span style="flex:1"></span>
+      <a class="btn hidden" id="outBtn">Download /work/out</a>
+      <a class="btn hidden" id="forgeBtn" target="_blank" rel="noopener">Open in Forgejo</a>
+      <button class="danger hidden" id="cancelBtn">Stop</button></div>
+    <div class="card">
+      <h2 style="margin:0 0 6px" id="dTitle"></h2>
+      <p style="margin:0 0 12px" id="dSummary" role="status" aria-live="polite"></p>
+      <div class="kv" id="dKV"></div>
+    </div>
+    <div class="card hidden" id="execCard">
+      <form id="execForm" class="row">
+        <label style="flex:1">Run a command in this workspace<input id="execCmd" class="mono" placeholder="ls -la"></label>
+        <button class="primary" type="submit">Run</button>
+      </form>
+      <pre class="log hidden" id="execOut"></pre>
+    </div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><strong>Log</strong><label class="check"><input type="checkbox" id="follow" checked> Follow</label></div>
+      <pre class="log" id="dLog" tabindex="0" aria-label="Run log"></pre>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let me = null, info = null, timer = null, logOff = 0, curId = null;
+async function api(path, opt = {}) {
+  const r = await fetch(path, { credentials: 'same-origin', ...opt, headers: { 'Content-Type': 'application/json', ...(opt.headers || {}) } });
+  if (!r.ok) { let m = r.status + ''; try { m = (await r.json()).error || m } catch {} throw new Error(m); }
+  const ct = r.headers.get('Content-Type') || '';
+  return ct.includes('json') ? r.json() : r.text();
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ago = t => { if (!t) return ''; const s = Math.max(0, Date.now() / 1000 - t); if (s < 60) return Math.round(s) + ' s ago'; if (s < 3600) return Math.round(s / 60) + ' min ago'; if (s < 86400) return Math.round(s / 3600) + ' h ago'; return new Date(t * 1000).toLocaleString(); };
+const dur = (a, b) => { if (!a) return ''; const s = (b || Date.now() / 1000) - a; return s < 60 ? Math.round(s) + ' s' : s < 3600 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h'; };
+const active = s => ['queued', 'starting', 'waiting', 'running', 'ready', 'paused'].includes(s);
+
+async function boot() {
+  me = await api('/api/me');
+  if (!me.signed_in) { show('login'); return; }
+  $('who').textContent = me.owner ? 'signed in as the owner' : 'signed in as ' + me.caller;
+  $('logoutBtn').classList.toggle('hidden', me.open);
+  $('newBtn').classList.toggle('hidden', me.read_only);
+  info = await api('/api/info');
+  for (const g of info.gpus || []) $('f_gpu').insertAdjacentHTML('beforeend', `<option>${esc(g.name)}</option>`);
+  api('/api/tests').then(t => { for (const x of t.tests || []) $('f_test').insertAdjacentHTML('beforeend', `<option value="${esc(x.name)}">${esc(x.name)}${x.title ? ' (' + esc(x.title) + ')' : ''}</option>`); }).catch(() => {});
+  route();
+}
+function show(id) { for (const s of ['login', 'list', 'detail']) $(s).classList.toggle('hidden', s !== id); }
+function route() {
+  clearTimeout(timer);
+  const m = location.pathname.match(/^\/runs\/([\w-]+)/);
+  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); }
+}
+async function list() {
+  try {
+    const d = await api('/api/runs?limit=300');
+    const b = d.budget;
+    $('budgetText').textContent = `Workshop's Docker: ${b.cpus} of ${b.total_cpus} CPUs, ${b.memory_mb} of ${b.total_memory_mb} MB in use` + (b.queued ? `, ${b.queued} waiting` : '');
+    $('budgetBar').style.width = Math.min(100, 100 * b.cpus / Math.max(1, b.total_cpus)) + '%';
+    const callers = [...new Set(d.runs.map(r => r.caller))].sort();
+    const fc = $('filterCaller'), keep = fc.value;
+    fc.innerHTML = '<option value="">everyone</option>' + callers.map(c => `<option${c === keep ? ' selected' : ''}>${esc(c)}</option>`).join('');
+    const fs = $('filterState').value;
+    const rows = d.runs.filter(r => (!keep || r.caller === keep) && (!fs || (fs === 'active' ? active(r.state) : r.state === fs)));
+    $('runs').innerHTML = rows.map(r => `<tr class="click" data-id="${esc(r.id)}" tabindex="0">
+      <td class="mono">${esc(r.id)}<div class="muted">${esc(r.kind)}</div></td>
+      <td><span class="badge ${esc(r.state)}">${esc(r.state)}</span>${r.exit_code != null ? ` <span class="muted">exit ${r.exit_code}</span>` : ''}</td>
+      <td>${esc(r.caller)}</td>
+      <td>${esc(r.title || r.test)}<div class="muted mono">${esc(r.image)}</div>${r.note ? `<div class="muted">${esc(r.note)}</div>` : ''}${r.error ? `<div class="err">${esc(r.error)}</div>` : ''}</td>
+      <td>${esc(r.backend)}${r.runner && r.runner !== 'workshop' ? ` <span class="muted">(${esc(r.runner)})</span>` : ''}</td>
+      <td>${r.cpus} CPU, ${r.memory_mb} MB${r.gpu ? ', GPU ' + esc(r.gpu) : ''}${r.peak_memory_mb ? `<div class="muted">peak ${r.peak_memory_mb} MB, ${r.peak_cores} cores</div>` : ''}</td>
+      <td>${ago(r.created)}<div class="muted">${dur(r.started, r.finished)}</div></td></tr>`).join('');
+    $('runsStatus').textContent = rows.length ? `${rows.length} runs` : 'No runs yet. Start one with New run, or from an app over /mcp, /api or /v1/runs.';
+  } catch (e) { $('runsStatus').textContent = 'Workshop isn\'t answering: ' + e.message; }
+  timer = setTimeout(list, 3000);
+}
+$('runs').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) go('/runs/' + tr.dataset.id); });
+$('runs').addEventListener('keydown', e => { if (e.key === 'Enter') { const tr = e.target.closest('tr[data-id]'); if (tr) go('/runs/' + tr.dataset.id); } });
+$('filterCaller').onchange = $('filterState').onchange = () => { clearTimeout(timer); list(); };
+function go(p) { history.pushState(null, '', p); route(); }
+window.onpopstate = route;
+$('back').onclick = e => { e.preventDefault(); go('/'); };
+
+async function detail() {
+  if (!curId) return;
+  try {
+    const d = await api('/api/runs/' + curId);
+    const r = d.run, s = r.spec;
+    $('dTitle').textContent = s.title || s.test || r.kind;
+    $('dSummary').innerHTML = `<span class="badge ${esc(r.state)}">${esc(r.state)}</span> ${esc(d.summary)}${r.error ? ` <span class="err">${esc(r.error)}</span>` : ''}${r.note ? ` <span class="muted">${esc(r.note)}</span>` : ''}`;
+    const kv = [['Run', r.id], ['Kind', r.kind], ['Caller', r.caller], ['Backend', r.backend + (r.runner ? ' (' + r.runner + ')' : '')], ['Image', s.image + (r.image_digest ? '\n' + r.image_digest : '')],
+      ['Size', `${s.cpus} CPU, ${s.memory_mb} MB${s.shm_mb ? ', shm ' + s.shm_mb + ' MB' : ''}${s.gpu ? ', GPU ' + s.gpu : ''}`], ['Network', s.network === false ? 'off' : 'on'],
+      ['Time limit', s.keep ? (s.hours + ' h (workspace)') : (s.minutes + ' min')], ['Packages', (s.packages || []).join(' ')], ['Repo', s.repo ? `${s.repo}@${s.ref}${s.dir ? ' /' + s.dir : ''}` : ''],
+      ['Started', r.started ? new Date(r.started * 1000).toLocaleString() : ''], ['Took', dur(r.started, r.finished)], ['Peak', r.peak_memory_mb ? `${r.peak_memory_mb} MB, ${r.peak_cores} cores` : ''],
+      ['Expires', r.expires ? new Date(r.expires * 1000).toLocaleString() : ''], ['Command', s.command || '']].filter(x => x[1]);
+    $('dKV').innerHTML = kv.map(([k, v]) => `<div>${esc(k)}</div><div class="mono" style="white-space:pre-wrap">${esc(v)}</div>`).join('');
+    $('outBtn').classList.toggle('hidden', !r.out_bytes); $('outBtn').href = `/api/runs/${r.id}/out`;
+    $('forgeBtn').classList.toggle('hidden', !r.forge_url); $('forgeBtn').href = r.forge_url || '#';
+    $('cancelBtn').classList.toggle('hidden', !active(r.state) || me.read_only); $('cancelBtn').textContent = r.kind === 'workspace' ? 'Close workspace' : 'Stop';
+    $('execCard').classList.toggle('hidden', !(r.kind === 'workspace' && (r.state === 'ready' || r.state === 'paused')) || me.read_only);
+    const log = await fetch(`/api/runs/${r.id}/log?offset=${logOff}`, { credentials: 'same-origin' });
+    if (log.ok) { const t = await log.text(); if (t) { $('dLog').textContent += t; logOff += new Blob([t]).size; if ($('follow').checked) $('dLog').scrollTop = $('dLog').scrollHeight; } }
+    if (active(r.state) || Date.now() / 1000 - r.finished < 10) timer = setTimeout(detail, 1500);
+  } catch (e) { $('dSummary').textContent = 'Couldn\'t load this run: ' + e.message; }
+}
+$('cancelBtn').onclick = async () => { $('cancelBtn').disabled = true; try { await api(`/api/runs/${curId}/cancel`, { method: 'POST' }); } catch (e) { alertMsg(e); } $('cancelBtn').disabled = false; clearTimeout(timer); detail(); };
+function alertMsg(e) { $('dSummary').insertAdjacentHTML('beforeend', ` <span class="err">${esc(e.message)}</span>`); }
+$('execForm').onsubmit = async e => {
+  e.preventDefault(); const cmd = $('execCmd').value.trim(); if (!cmd) return;
+  $('execOut').classList.remove('hidden'); $('execOut').textContent = '$ ' + cmd + '\n…';
+  try { const r = await api(`/api/runs/${curId}/exec`, { method: 'POST', body: JSON.stringify({ command: cmd }) }); $('execOut').textContent = `$ ${cmd}\n${r.output}${r.timed_out ? '\n(still running: Workshop stopped waiting)' : `\nexit ${r.exit_code}`}`; }
+  catch (err) { $('execOut').textContent = '$ ' + cmd + '\n' + err.message; }
+};
+$('newBtn').onclick = () => { const h = $('new').classList.toggle('hidden'); $('newBtn').setAttribute('aria-expanded', String(!h)); if (!h) $('f_cmd').focus(); };
+$('newForm').onsubmit = async e => {
+  e.preventDefault(); $('newErr').textContent = '';
+  const n = id => { const v = $(id).value; return v === '' ? undefined : Number(v); };
+  const body = { test: $('f_test').value || undefined, image: $('f_image').value || undefined, cpus: n('f_cpus'), memory_mb: n('f_mem'), shm_mb: n('f_shm'), gpu: $('f_gpu').value || undefined,
+    minutes: n('f_min'), backend: $('f_backend').value, packages: $('f_pkgs').value.split(/\s+/).filter(Boolean), repo: $('f_repo').value || undefined,
+    setup: $('f_setup').value || undefined, command: $('f_cmd').value || undefined, network: $('f_net').checked, keep: $('f_keep').checked };
+  try { const d = await api('/api/runs', { method: 'POST', body: JSON.stringify(body) }); $('new').classList.add('hidden'); go('/runs/' + d.run.id); }
+  catch (err) { $('newErr').textContent = 'Workshop said no: ' + err.message; }
+};
+$('loginForm').onsubmit = async e => {
+  e.preventDefault(); $('loginErr').textContent = '';
+  try { await api('/login', { method: 'POST', body: JSON.stringify({ token: $('tok').value }) }); boot(); }
+  catch (err) { $('loginErr').textContent = 'That key didn\'t work: ' + err.message; }
+};
+$('logoutBtn').onclick = async () => { await fetch('/logout', { method: 'POST' }); location.href = '/'; };
+boot();
+</script>
+</body>
+</html>

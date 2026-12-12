@@ -1,0 +1,43 @@
+# Workshop: ONE container, the app and its own rootless Docker, where jobs
+# and workspaces live. Runs never see the host's Docker.
+#   cp .env.example .env   (set WORKSHOP_TOKEN at least)
+#   docker compose up -d --build
+# Dashboard: http://<server>:8160   MCP: /mcp   run gateway: /v1/runs
+services:
+  workshop:
+    build: .
+    image: workshop:latest
+    container_name: workshop
+    restart: unless-stopped
+    privileged: true # rootless dockerd still needs it to set up its user namespace
+    devices:
+      - /dev/net/tun
+      # A GPU for local runs (also set WORKSHOP_GPUS and WORKSHOP_LOCAL_GPUS).
+      # Read docs/gpu.md first: MI50s belong to Argos.
+      # - /dev/kfd
+      # - /dev/dri
+    ports:
+      - "${WORKSHOP_PORT:-8160}:8160"
+    env_file: .env
+    # Every run lives inside this container, so these caps hold for all runs
+    # together: tests can't take more than this from the rest of the server,
+    # and they give way when something else needs the CPU, disk or memory.
+    cpus: ${WORKSHOP_TOTAL_CPUS:-4}
+    mem_limit: ${WORKSHOP_DOCKER_MEMORY:-10g}
+    cpu_shares: 256      # a quarter of a normal container's CPU weight
+    blkio_config:
+      weight: 100        # low disk priority
+    oom_score_adj: 500   # if memory runs out, the kernel kills tests first
+    # cpuset: "12-19"    # keep tests off the cores other containers use
+    volumes:
+      - workshop-data:/data
+      - workshop-docker:/home/rootless/.local/share/docker   # images and runs
+    networks: [default, ai_net]
+
+volumes:
+  workshop-data:
+  workshop-docker:
+
+networks:
+  ai_net:
+    external: true

@@ -1,0 +1,604 @@
+package shop
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wizard815/workshop/internal/docker"
+	"github.com/wizard815/workshop/internal/forge"
+	"github.com/wizard815/workshop/internal/gateway"
+)
+
+const (
+	ownerKey = "owner-key-0123456789abcdef0123"
+	titanKey = "titan-key-0123456789abcdef0123"
+	faithKey = "faith-key-0123456789abcdef0123"
+	readKey  = "read-key-0123456789abcdef01234"
+)
+
+// fakeForge is a stand-in Forgejo: it records dispatches, serves one
+// preset and an archive, and answers run status.
+type fakeForge struct {
+	mu         sync.Mutex
+	dispatches []map[string]any
+	status     string
+	cancelled  bool
+	srv        *httptest.Server
+}
+
+func newFakeForge(t *testing.T) *fakeForge {
+	f := &fakeForge{status: "waiting"}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/repos/wizard/workshop-tests/actions/workflows/workshop-run.yml/dispatches", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "token forge-tok" {
+			http.Error(w, "no", 401)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.dispatches = append(f.dispatches, body)
+		f.mu.Unlock()
+		w.WriteHeader(201)
+		_, _ = w.Write([]byte(`{"id": 77, "run_number": 3, "jobs": ["run"]}`))
+	})
+	mux.HandleFunc("GET /api/v1/repos/wizard/workshop-tests/actions/runs/77", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 77, "status": f.status, "html_url": "http://forge/wizard/workshop-tests/actions/runs/77"})
+	})
+	mux.HandleFunc("POST /api/v1/repos/wizard/workshop-tests/actions/runs/77/cancel", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.cancelled = true
+		f.status = "cancelled"
+		f.mu.Unlock()
+		w.WriteHeader(204)
+	})
+	mux.HandleFunc("GET /api/v1/repos/wizard/workshop-tests/actions/runs/77/jobs", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"id": 501, "name": "run", "status": "success"}]`))
+	})
+	mux.HandleFunc("GET /api/v1/repos/wizard/workshop-tests/actions/jobs/501/logs", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("runner log: fetched http://workshop/job/abc/0123456789abcdef0123456789abcdef/in.tar\n"))
+	})
+	mux.HandleFunc("GET /api/v1/repos/wizard/workshop-tests/raw/tests/smoke.yaml", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("title: smoke test\nimage: alpine:3.20\ncpus: 1\nmemory_mb: 256\ncommand: ./check.sh\nminutes: 5\n"))
+	})
+	mux.HandleFunc("GET /api/v1/repos/wizard/workshop-tests/contents/tests", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"name": "smoke.yaml", "path": "tests/smoke.yaml", "type": "file"}, {"name": "smoke", "path": "tests/smoke", "type": "dir"}]`))
+	})
+	mux.HandleFunc("GET /api/v1/repos/wizard/workshop-tests/archive/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(repoArchive(t, map[string]string{
+			"workshop-tests/tests/smoke/check.sh": "#!/bin/sh\necho checked\n",
+			"workshop-tests/README.md":            "tests\n",
+			"workshop-tests/../evil":              "no",
+		}))
+	})
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func repoArchive(t *testing.T, files map[string]string) []byte {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	for name, body := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = tw.Write([]byte(body))
+	}
+	tw.Close()
+	zw.Close()
+	return buf.Bytes()
+}
+
+func lim(t *testing.T, s string) Limits {
+	l, err := ParseLimits(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func testConfig(t *testing.T, ff *fakeForge) Config {
+	cfg := Config{
+		PublicURL: "http://workshop.test", DataDir: t.TempDir(), Token: ownerKey, ReadToken: readKey,
+		TotalCPUs: 4, TotalMemoryMB: 8192, GPUs: map[string]GPU{"mi50": {Devices: []string{"/dev/kfd", "/dev/dri"}, Seccomp: true, GIDs: []string{"44"}}},
+		LocalGPUs: map[string]bool{}, TestsRepo: "wizard/workshop-tests", TestsRef: "main", Workflow: "workshop-run.yml",
+		ForgeRunners: map[string]string{"cpu": "ubuntu-latest", "mi50": "gpu"}, DefaultImage: "debian:bookworm-slim", DefaultCPUs: 1,
+		DefaultMemoryMB: 512, DefaultMinutes: 10, MaxMinutes: 120, DefaultHours: 2, QueueWait: time.Hour, IdlePause: time.Minute,
+		MaxInMB: 64, MaxOutMB: 64, KeepRuns: 50,
+		Callers: []Caller{
+			{Name: "titan", Hash: sha256.Sum256([]byte(titanKey)), Limits: lim(t, "cpus=1,memory_mb=1024,minutes=10,runs=1,network=off,images=alpine:*|debian:*")},
+			{Name: "faith", Hash: sha256.Sum256([]byte(faithKey)), Limits: lim(t, "cpus=1,memory_mb=1024,minutes=5,runs=2,per_hour=3,network=off")},
+		},
+	}
+	if ff != nil {
+		cfg.ForgeURL = ff.srv.URL
+		cfg.ForgeToken = "forge-tok"
+	}
+	return cfg
+}
+
+func newShop(t *testing.T, cfg Config, dk *docker.Client) *Shop {
+	var fj *forge.Client
+	if cfg.ForgeURL != "" {
+		fj = &forge.Client{URL: cfg.ForgeURL, Token: cfg.ForgeToken}
+	}
+	s, err := New(cfg, dk, fj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestConfig_FromEnv(t *testing.T) {
+	cfg, err := ConfigFromEnv([]string{
+		"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=unix:///run/x.sock",
+		"WORKSHOP_KEY_TITAN=" + titanKey, "WORKSHOP_LIMITS_TITAN=cpus=1,memory_mb=1024,network=off",
+		"WORKSHOP_KEY_FAITH_KID=" + faithKey, "WORKSHOP_LIMITS_FAITH_KID=images=alpine:*,per_hour=2",
+		"WORKSHOP_GPUS=mi50=/dev/kfd+/dev/dri+seccomp+gid:44,p4=nvidia", "WORKSHOP_LOCAL_GPUS=mi50",
+		"WORKSHOP_FORGE_RUNNERS=cpu=ubuntu-latest,p4=gpu",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Callers) != 2 || cfg.Callers[0].Name != "faith_kid" || cfg.Callers[1].Name != "titan" {
+		t.Fatalf("callers %+v", cfg.Callers)
+	}
+	if cfg.Callers[1].Limits.Network || cfg.Callers[0].Limits.PerHour != 2 {
+		t.Fatalf("limits %+v", cfg.Callers)
+	}
+	if g := cfg.GPUs["mi50"]; !g.Seccomp || len(g.Devices) != 2 || g.GIDs[0] != "44" || !cfg.GPUs["p4"].NVIDIA {
+		t.Fatalf("gpus %+v", cfg.GPUs)
+	}
+	if k := cfg.gpuKinds(); !k["mi50"] || !k["p4"] {
+		t.Fatalf("kinds %v", k)
+	}
+}
+
+func TestConfig_RefusesWeakOrSharedKeys(t *testing.T) {
+	for name, env := range map[string][]string{
+		"short":    {"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=x", "WORKSHOP_KEY_TITAN=short"},
+		"shared":   {"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=x", "WORKSHOP_KEY_A=" + titanKey, "WORKSHOP_KEY_B=" + titanKey},
+		"owner":    {"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=x", "WORKSHOP_KEY_A=" + ownerKey},
+		"no token": {"WORKSHOP_DOCKER_HOST=x"},
+		"nothing":  {"WORKSHOP_TOKEN=" + ownerKey},
+		"limits":   {"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=x", "WORKSHOP_KEY_A=" + titanKey, "WORKSHOP_LIMITS_A=cpu=2"},
+		"gpu":      {"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=x", "WORKSHOP_LOCAL_GPUS=mi50"},
+	} {
+		if _, err := ConfigFromEnv(env); err == nil {
+			t.Errorf("%s: started anyway", name)
+		}
+	}
+}
+
+func init() { lateReport = 50 * time.Millisecond }
+
+func TestShop_LimitsPerCaller(t *testing.T) {
+	s := newShop(t, testConfig(t, newFakeForge(t)), nil)
+	titan, _ := s.Caller(titanKey)
+	off, on := false, true
+	cases := map[string]Spec{
+		"too many cpus":  {Command: "true", CPUs: 2, Network: &off},
+		"network":        {Command: "true", Image: "alpine:3.20", Network: &on},
+		"image":          {Command: "true", Image: "python:3.12", Network: &off},
+		"gpu":            {Command: "true", Image: "alpine:3.20", GPU: "mi50", Network: &off},
+		"workspace":      {Image: "alpine:3.20", Keep: true, Network: &off},
+		"too long":       {Command: "true", Image: "alpine:3.20", Minutes: 11, Network: &off},
+		"bad package":    {Command: "true", Image: "alpine:3.20", Packages: []string{"curl; rm -rf /"}, Network: &off},
+		"escaping file":  {Command: "true", Image: "alpine:3.20", Files: map[string]string{"../x": "y"}, Network: &off},
+		"workshop files": {Command: "true", Image: "alpine:3.20", Files: map[string]string{".workshop/run.sh": "y"}, Network: &off},
+		"no command":     {Image: "alpine:3.20", Network: &off},
+	}
+	for name, sp := range cases {
+		if _, err := s.Submit(context.Background(), titan, sp); err == nil {
+			t.Errorf("%s: titan was allowed", name)
+		}
+	}
+	// No Docker of its own here, so even a fine request goes to Forgejo,
+	// which needs the network: refused, and said so.
+	if _, err := s.Submit(context.Background(), titan, Spec{Command: "true", Image: "alpine:3.20", Network: &off}); err == nil || !strings.Contains(err.Error(), "no backend") {
+		t.Fatalf("want a no-backend refusal, got %v", err)
+	}
+	if _, ok := s.Caller("nope-nope-nope-nope-nope-nope"); ok {
+		t.Fatal("unknown key accepted")
+	}
+}
+
+func TestShop_RateAndConcurrencyLimits(t *testing.T) {
+	ff := newFakeForge(t)
+	cfg := testConfig(t, ff)
+	cfg.Callers[1].Limits = lim(t, "cpus=1,memory_mb=1024,minutes=5,runs=2,per_hour=3,network=on")
+	s := newShop(t, cfg, nil)
+	faith, _ := s.Caller(faithKey)
+	sp := Spec{Command: "true", Image: "alpine:3.20"}
+	for i := 0; i < 2; i++ {
+		if _, err := s.Submit(context.Background(), faith, sp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Submit(context.Background(), faith, sp); err == nil || !strings.Contains(err.Error(), "runs going") {
+		t.Fatalf("third at once: %v", err)
+	}
+	for _, r := range s.List("faith", 0, 0) {
+		s.Cancel(r.ID, "test")
+	}
+	if _, err := s.Submit(context.Background(), faith, sp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Submit(context.Background(), faith, sp); err == nil || !strings.Contains(err.Error(), "last hour") {
+		t.Fatalf("fourth in an hour: %v", err)
+	}
+}
+
+func TestRunner_ScriptsAndFiles(t *testing.T) {
+	sp := Spec{Image: "alpine:3.20", Packages: []string{"curl", "jq"}, Setup: "echo setup", Command: "echo hi > /work/out/x",
+		Env: map[string]string{"QUOTE": "it's \"here\" $HOME"}, Repo: "wizard/r", Dir: "tests/smoke",
+		Files: map[string]string{"data/a.txt": "hello", "go.sh": "echo"}, FilesB64: map[string]string{"bin/b": "AAEC"}}
+	in, err := buildIn("run1", sp, bytes.NewReader(repoArchive(t, map[string]string{"r-main/tests/smoke/check.sh": "x", "r-main/.workshop/run.sh": "evil"})), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	tr := tar.NewReader(bytes.NewReader(in))
+	for {
+		h, err := tr.Next()
+		if err != nil {
+			break
+		}
+		b, _ := io.ReadAll(tr)
+		got[h.Name] = string(b)
+	}
+	for _, want := range []string{"work/.workshop/run.sh", "work/.workshop/env.sh", "work/repo/tests/smoke/check.sh", "work/repo/data/a.txt", "work/repo/bin/b", "work/out/"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("missing %s (have %v)", want, keys(got))
+		}
+	}
+	if got["work/.workshop/run.sh"] != runScript {
+		t.Error("a repo file replaced Workshop's run script")
+	}
+	if got["work/repo/bin/b"] != "\x00\x01\x02" {
+		t.Errorf("binary file %q", got["work/repo/bin/b"])
+	}
+	if !strings.Contains(got["work/.workshop/env.sh"], `export QUOTE='it'\''s "here" $HOME'`) {
+		t.Errorf("env not quoted: %s", got["work/.workshop/env.sh"])
+	}
+	if got["work/.workshop/packages"] != "curl jq" {
+		t.Errorf("packages %q", got["work/.workshop/packages"])
+	}
+	// Too big is refused.
+	if _, err := buildIn("run1", Spec{Command: "x", Files: map[string]string{"big": strings.Repeat("x", 2<<20)}}, nil, 1<<20); err == nil {
+		t.Error("an oversized run was built")
+	}
+	opts := dockerOptions(Spec{CPUs: 2, MemoryMB: 4096, ShmMB: 1024, GPU: "mi50"}, GPU{Devices: []string{"/dev/kfd", "/dev/dri"}, Seccomp: true, GIDs: []string{"44"}})
+	for _, want := range []string{"--cpus 2", "--memory 4096m", "--shm-size 1024m", "--device /dev/kfd", "--device /dev/dri", "--group-add 44", "--security-opt seccomp=unconfined"} {
+		if !strings.Contains(opts, want) {
+			t.Errorf("options %q lack %q", opts, want)
+		}
+	}
+}
+
+func keys(m map[string]string) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestRunner_RedactsLinks(t *testing.T) {
+	in := "GET http://board/scene/x?jt=abc123&fps=30 and http://w/job/0102-x/0123456789abcdef0123456789abcdef/in.tar token=keep?token=zzz"
+	out := Redact(in)
+	for _, bad := range []string{"abc123", "0123456789abcdef0123456789abcdef", "zzz"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("%q still in %q", bad, out)
+		}
+	}
+	if !strings.Contains(out, "fps=30") {
+		t.Errorf("redacted too much: %q", out)
+	}
+}
+
+// The whole Forgejo round trip: preset from the tests repo, dispatch, the
+// runner fetching its files and reporting back, the result with its files.
+func TestRunner_ForgeRoundTrip(t *testing.T) {
+	forgePoll = 50 * time.Millisecond
+	ff := newFakeForge(t)
+	cfg := testConfig(t, ff)
+	s := newShop(t, cfg, nil)
+	web := &Web{S: s}
+	srv := httptest.NewServer(web.Handler())
+	defer srv.Close()
+	s.cfg.PublicURL = srv.URL
+
+	owner, _ := s.Caller(ownerKey)
+	r, err := s.Submit(context.Background(), owner, Spec{Test: "smoke", Env: map[string]string{"SECRET": "s3cret"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Backend != "forge" || r.Spec.Image != "alpine:3.20" || r.Spec.Dir != "tests/smoke" || r.Spec.Repo != "wizard/workshop-tests" {
+		t.Fatalf("preset not applied: %+v", r)
+	}
+	if r.Spec.Env["SECRET"] != "(set)" {
+		t.Fatalf("env value shown to callers: %v", r.Spec.Env)
+	}
+	var in map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		ff.mu.Lock()
+		if len(ff.dispatches) > 0 {
+			in = ff.dispatches[0]["inputs"].(map[string]any)
+		}
+		ff.mu.Unlock()
+		if in != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if in == nil {
+		t.Fatal("nothing was dispatched")
+	}
+	if in["runner"] != "ubuntu-latest" || in["image"] != "alpine:3.20" || !strings.Contains(in["options"].(string), "--cpus 1") {
+		t.Fatalf("inputs %v", in)
+	}
+	job := in["job_url"].(string)
+	if !strings.HasPrefix(job, srv.URL+"/job/"+r.ID+"/") {
+		t.Fatalf("job url %s", job)
+	}
+	// Wrong key: refused.
+	if resp, _ := http.Get(srv.URL + "/job/" + r.ID + "/" + strings.Repeat("0", 48) + "/in.tar"); resp.StatusCode != 403 {
+		t.Fatalf("wrong job key: %d", resp.StatusCode)
+	}
+	// Play the runner.
+	resp, err := http.Get(job + "/run.sh")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("run.sh: %v %v", err, resp.StatusCode)
+	}
+	resp, _ = http.Get(job + "/in.tar")
+	tarBody, _ := io.ReadAll(resp.Body)
+	if !bytes.Contains(tarBody, []byte("echo checked")) || !bytes.Contains(tarBody, []byte("s3cret")) {
+		t.Fatal("the runner didn't get the test's files and env")
+	}
+	if bytes.Contains(tarBody, []byte("evil")) {
+		t.Fatal("a path outside the repo got in")
+	}
+	if g, _ := s.Get(r.ID); g.State != Running {
+		t.Fatalf("after the runner fetched: %s", g.State)
+	}
+	post := func(part, q string, body []byte) int {
+		resp, err := http.Post(job+"/report?part="+part+q, "application/octet-stream", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	if c := post("log", "", []byte("== workshop: command\nchecked\nsee http://x/?token=abcdef\n")); c != 204 {
+		t.Fatalf("log: %d", c)
+	}
+	out := repoArchive(t, map[string]string{"out/result.json": `{"ok":true}`})
+	if c := post("out", "", out); c != 204 {
+		t.Fatalf("out: %d", c)
+	}
+	if c := post("done", "&exit=0", nil); c != 204 {
+		t.Fatalf("done: %d", c)
+	}
+	if c := post("done", "&exit=0", nil); c != 403 {
+		t.Fatalf("the job link still works after done: %d", c)
+	}
+	ff.mu.Lock()
+	ff.status = "success"
+	ff.mu.Unlock()
+	got := s.Wait(context.Background(), r.ID, 2*time.Second)
+	if got.State != Passed || got.ExitCode == nil || *got.ExitCode != 0 {
+		t.Fatalf("result %+v", got)
+	}
+	log, _, _ := s.ReadLog(r.ID, 0, 1<<20)
+	if !strings.Contains(string(log), "checked") || strings.Contains(string(log), "abcdef") {
+		t.Fatalf("log %q", log)
+	}
+	res := s.ResultOf(got)
+	if !res.Passed || res.OutURL == "" || res.ForgeURL == "" || res.Summary != "test smoke passed in "+res.summaryTook() {
+		t.Fatalf("result %+v", res)
+	}
+	// The out link works without a key, and only until it expires.
+	resp, _ = http.Get(res.OutURL)
+	if resp.StatusCode != 200 {
+		t.Fatalf("out link: %d", resp.StatusCode)
+	}
+	if resp, _ := http.Get(strings.Replace(res.OutURL, "sig=", "sig=0", 1)); resp.StatusCode != 403 {
+		t.Fatal("a changed link worked")
+	}
+	// The runner's own log is kept, without the job key.
+	time.Sleep(200 * time.Millisecond)
+	b, err := os.ReadFile(filepath.Join(cfg.DataDir, "runs", r.ID, "forge.log"))
+	if err != nil || strings.Contains(string(b), "0123456789abcdef0123456789abcdef") {
+		t.Fatalf("forge log %q %v", b, err)
+	}
+}
+
+func (r Result) summaryTook() string {
+	return (time.Duration(r.Seconds) * time.Second).String()
+}
+
+func TestRunner_ForgeJobEndsWithoutReport(t *testing.T) {
+	forgePoll = 50 * time.Millisecond
+	ff := newFakeForge(t)
+	s := newShop(t, testConfig(t, ff), nil)
+	owner, _ := s.Caller(ownerKey)
+	r, err := s.Submit(context.Background(), owner, Spec{Command: "true", Backend: "forge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	ff.mu.Lock()
+	ff.status = "failure"
+	ff.mu.Unlock()
+	got := s.Wait(context.Background(), r.ID, 10*time.Second)
+	if got.State != Failed || !strings.Contains(got.Note, "without reporting back") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestHTTP_KeysAndOwnership(t *testing.T) {
+	ff := newFakeForge(t)
+	cfg := testConfig(t, ff)
+	cfg.Callers[0].Limits = lim(t, "cpus=1,memory_mb=1024,minutes=10,runs=3,network=on")
+	s := newShop(t, cfg, nil)
+	srv := httptest.NewServer((&Web{S: s}).Handler())
+	defer srv.Close()
+	do := func(method, path, key, body string) (*http.Response, map[string]any) {
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp, m
+	}
+	if resp, _ := do("GET", "/api/runs", "", ""); resp.StatusCode != 401 {
+		t.Fatalf("no key: %d", resp.StatusCode)
+	}
+	resp, m := do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20"}`)
+	if resp.StatusCode != 200 {
+		t.Fatalf("titan run: %d %v", resp.StatusCode, m)
+	}
+	id := m["run"].(map[string]any)["id"].(string)
+	if resp, _ := do("POST", "/api/runs", readKey, `{"command": "true"}`); resp.StatusCode != 403 {
+		t.Fatalf("read key started a run: %d", resp.StatusCode)
+	}
+	if resp, _ := do("GET", "/api/runs/"+id, faithKey, ""); resp.StatusCode != 404 {
+		t.Fatalf("faith saw titan's run: %d", resp.StatusCode)
+	}
+	if resp, _ := do("POST", "/api/runs/"+id+"/cancel", faithKey, ""); resp.StatusCode != 404 {
+		t.Fatalf("faith cancelled titan's run: %d", resp.StatusCode)
+	}
+	if resp, _ := do("GET", "/api/runs/"+id, readKey, ""); resp.StatusCode != 200 {
+		t.Fatalf("read key can't read: %d", resp.StatusCode)
+	}
+	_, m = do("GET", "/api/runs", faithKey, "")
+	if n := len(m["runs"].([]any)); n != 0 {
+		t.Fatalf("faith lists %d runs of others", n)
+	}
+	_, m = do("GET", "/api/runs?since=1", readKey, "")
+	runs := m["runs"].([]any)
+	if len(runs) != 1 || runs[0].(map[string]any)["summary"] == "" {
+		t.Fatalf("overseer list %v", m)
+	}
+	if _, ok := runs[0].(map[string]any)["log_tail"]; ok {
+		t.Fatal("listing carries logs")
+	}
+	if resp, _ := do("POST", "/api/runs/"+id+"/cancel", titanKey, ""); resp.StatusCode != 200 {
+		t.Fatalf("titan can't cancel its own: %d", resp.StatusCode)
+	}
+	// MCP: list tools, and a caller sees only its own runs.
+	resp, m = do("POST", "/mcp", faithKey, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if resp.StatusCode != 200 || len(m["result"].(map[string]any)["tools"].([]any)) < 10 {
+		t.Fatalf("tools/list %v", m)
+	}
+	_, m = do("POST", "/mcp", faithKey, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_run","arguments":{"id":"`+id+`"}}}`)
+	if res := m["result"].(map[string]any); res["isError"] != true {
+		t.Fatalf("faith read titan's run over MCP: %v", res)
+	}
+	if resp, _ := do("POST", "/mcp", readKey, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); resp.StatusCode != 403 {
+		t.Fatalf("read key on MCP: %d", resp.StatusCode)
+	}
+}
+
+func TestGateway_JobOverRunGateway(t *testing.T) {
+	forgePoll = 50 * time.Millisecond
+	ff := newFakeForge(t)
+	cfg := testConfig(t, ff)
+	cfg.Callers[0].Limits = lim(t, "cpus=1,memory_mb=1024,minutes=10,runs=2,network=on")
+	s := newShop(t, cfg, nil)
+	gw := gateway.New(gateway.Options{App: "workshop"}, s.GatewayKeys(), &GatewayBackend{S: s})
+	web := &Web{S: s, GW: gw}
+	srv := httptest.NewServer(web.Handler())
+	defer srv.Close()
+	s.cfg.PublicURL = srv.URL
+	cl := &gateway.Client{BaseURL: srv.URL, Key: titanKey}
+	ctx := context.Background()
+	// Over its limits: refused before a run exists.
+	if _, err := cl.Start(ctx, gateway.Request{Op: "job", Args: map[string]string{"command": "true", "cpus": "3"}}, ""); err == nil {
+		t.Fatal("titan got 3 CPUs over the gateway")
+	}
+	run, err := cl.Start(ctx, gateway.Request{Op: "job", Args: map[string]string{"command": "echo hi", "image": "alpine:3.20"}, Note: "try the new image"}, "idem-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Play the runner once it is dispatched.
+	var job string
+	for i := 0; i < 100 && job == ""; i++ {
+		ff.mu.Lock()
+		if len(ff.dispatches) > 0 {
+			job = ff.dispatches[0]["inputs"].(map[string]any)["job_url"].(string)
+		}
+		ff.mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if job == "" {
+		t.Fatal("not dispatched")
+	}
+	http.Post(job+"/report?part=log", "application/octet-stream", strings.NewReader("hi\n"))
+	http.Post(job+"/report?part=done&exit=3", "application/octet-stream", nil)
+	var final gateway.Run
+	for i := 0; i < 100; i++ {
+		final, err = cl.Get(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gateway.Terminal(final.Status) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if final.Status != gateway.Failed {
+		t.Fatalf("status %s", final.Status)
+	}
+	var res Result
+	if err := json.Unmarshal([]byte(final.Output), &res); err != nil {
+		t.Fatalf("output %q", final.Output)
+	}
+	if res.Passed || res.ExitCode == nil || *res.ExitCode != 3 || !strings.Contains(res.LogTail, "hi") || res.Link == "" {
+		t.Fatalf("result %+v", res)
+	}
+	if s.List("titan", 0, 0)[0].Spec.Title != "try the new image" {
+		t.Fatal("the note didn't become the title")
+	}
+}
+
+func TestShop_ImageGlobs(t *testing.T) {
+	for _, c := range []struct {
+		glob, image string
+		ok          bool
+	}{
+		{"mirror.gcr.io/*", "mirror.gcr.io/library/alpine:3.20", true},
+		{"python:3.*", "python:3.12-slim", true},
+		{"python:3.*", "python:2.7", false},
+		{"debian:*", "evil/debian:12", false},
+		{"*", "anything/at:all", true},
+	} {
+		if got := globAny([]string{c.glob}, c.image); got != c.ok {
+			t.Errorf("%s vs %s: %v", c.glob, c.image, got)
+		}
+	}
+}

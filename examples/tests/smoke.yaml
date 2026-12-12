@@ -1,0 +1,10 @@
+# A named test: POST {"test": "smoke"} (or run_job test=smoke). The fields
+# are the same as a request's; the request overrides them. This folder's
+# twin, tests/smoke/, is unpacked in /work/repo and the job runs there.
+title: smoke test
+image: debian:bookworm-slim
+cpus: 1
+memory_mb: 512
+minutes: 5
+packages: [python3]
+command: python3 check.py

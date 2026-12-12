@@ -1,0 +1,54 @@
+# Settings
+
+All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
+(24 characters or more, or Workshop won't start).
+
+| Variable | Default | What |
+|---|---|---|
+| `WORKSHOP_TOKEN` | (required) | your key: everything, and the dashboard login |
+| `WORKSHOP_READ_TOKEN` | | read-only key (Overseer): all runs, no starting |
+| `WORKSHOP_PUBLIC_URL` | `http://localhost:8160` | how runners and links reach Workshop |
+| `WORKSHOP_ADDR` | `:8160` | listen address |
+| `WORKSHOP_DATA` | `/data` | runs, logs, `/work/out` files |
+| `WORKSHOP_DOCKER_HOST` | set in the image | Workshop's own Docker; empty = Forgejo only |
+| `WORKSHOP_TOTAL_CPUS`, `WORKSHOP_TOTAL_MEMORY_MB` | `4`, `8192` | room for all local runs together; more waits in a queue |
+| `WORKSHOP_BUSY_LOAD` | `0.8` | load per core above which local runs wait; `0` = off |
+| `WORKSHOP_IMAGE`, `WORKSHOP_CPUS`, `WORKSHOP_MEMORY_MB`, `WORKSHOP_MINUTES`, `WORKSHOP_HOURS` | `debian:bookworm-slim`, 1, 1024, 15, 8 | defaults (kept within a caller's limits) |
+| `WORKSHOP_MAX_MINUTES` | `360` | longest job for anyone |
+| `WORKSHOP_IDLE_PAUSE` | `10m` | a quiet workspace is paused after this |
+| `WORKSHOP_QUEUE_WAIT` | `2h` | how long a Forgejo job may wait for a runner |
+| `WORKSHOP_MAX_IN_MB`, `WORKSHOP_MAX_OUT_MB` | `512`, `1024` | files into a run (repo + files), and `/work/out` back |
+| `WORKSHOP_KEEP_RUNS` | `500` | finished runs kept on disk |
+| `WORKSHOP_GPUS` | | how each GPU kind is passed in: `mi50=/dev/kfd+/dev/dri+seccomp+gid:44,p4=nvidia` |
+| `WORKSHOP_LOCAL_GPUS` | | kinds Workshop's own Docker has (needs the devices in compose) |
+| `FORGE_URL`, `FORGE_TOKEN` | | Forgejo, and a token that reads the tests repo and starts workflows |
+| `WORKSHOP_TESTS_REPO`, `WORKSHOP_TESTS_REF` | , `main` | the tests repo (`owner/name`) |
+| `WORKSHOP_WORKFLOW` | `workshop-run.yml` | the workflow file in it |
+| `WORKSHOP_FORGE_RUNNERS` | `cpu=ubuntu-latest` | runs-on label for CPU jobs and for each GPU kind |
+| `WORKSHOP_OPEN` | | `1` = no login (local demo only) |
+
+## Callers
+
+One key per app or person. The name is the part after `WORKSHOP_KEY_`, in
+lower case, and it is what the dashboard, Overseer and Radio Tower show.
+
+```sh
+WORKSHOP_KEY_TITAN=…
+WORKSHOP_LIMITS_TITAN=cpus=1,memory_mb=1024,minutes=10,runs=1,network=off,backends=local
+```
+
+| Limit | Default | What |
+|---|---|---|
+| `cpus`, `memory_mb` | 1, 1024 | the most one run may ask for |
+| `gpus` | none | GPU kinds it may use, `mi50\|p4` |
+| `runs` | 1 | runs going at once (jobs and workspaces) |
+| `per_hour` | no limit | runs started in any hour |
+| `minutes` | 15 | longest job |
+| `workspaces` | 0 | workspaces at once (0 = jobs only) |
+| `hours` | 8 if workspaces | longest workspace |
+| `images` | `*` | image globs, `\|`-separated; `*` matches slashes too |
+| `network` | on | `off` makes it run with no network at all |
+| `backends` | `local\|forge` | where its runs may go |
+
+What goes wrong: a limit with a typo stops Workshop at start, and says which.
+Two callers with the same key stop it too.

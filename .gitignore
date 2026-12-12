@@ -1,0 +1,4 @@
+workshop
+/data/
+*.test
+.env

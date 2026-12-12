@@ -1,0 +1,436 @@
+package shop
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wizard815/workshop/internal/gateway"
+)
+
+//go:embed page.html
+var pageHTML []byte
+
+// Web serves the dashboard, /api, /mcp, the run gateway (/v1) and the
+// runners' one-off links (/job) behind keys.
+type Web struct {
+	S  *Shop
+	GW *gateway.Gateway
+
+	mu       sync.Mutex
+	sessions map[string]time.Time
+}
+
+const cookieName = "workshop_session"
+
+// who is the caller of a request: an app key, the owner's key or the
+// dashboard login. read is true for the read-only key (Overseer).
+func (w *Web) who(r *http.Request) (c Caller, read bool, ok bool) {
+	cfg := w.S.cfg
+	if cfg.Open {
+		return Caller{Name: "owner", Owner: true}, false, true
+	}
+	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+		t := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+		if cfg.ReadToken != "" && subtle.ConstantTimeCompare([]byte(t), []byte(cfg.ReadToken)) == 1 {
+			return Caller{Name: "reader"}, true, true
+		}
+		c, ok := w.S.Caller(t)
+		return c, false, ok
+	}
+	if ck, err := r.Cookie(cookieName); err == nil {
+		w.mu.Lock()
+		exp, ok := w.sessions[ck.Value]
+		w.mu.Unlock()
+		if ok && time.Now().Before(exp) {
+			return Caller{Name: "owner", Owner: true}, false, true
+		}
+	}
+	return Caller{}, false, false
+}
+
+type handler func(rw http.ResponseWriter, r *http.Request, c Caller, read bool)
+
+// need: "read" lets the read key in; "act" needs a caller key or the owner.
+func (w *Web) need(level string, h handler) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		c, read, ok := w.who(r)
+		if !ok {
+			rw.Header().Set("WWW-Authenticate", `Bearer realm="workshop"`)
+			fail(rw, 401, "send Authorization: Bearer <your Workshop key>, or log in on the dashboard")
+			return
+		}
+		if level == "act" && read {
+			fail(rw, 403, "the read key only reads")
+			return
+		}
+		h(rw, r, c, read)
+	}
+}
+
+// sees says whether a caller may see a run: its own, or everything for the
+// owner and the read key.
+func sees(c Caller, read bool, r Run) bool { return c.Owner || read || r.Caller == c.Name }
+
+func (w *Web) run(rw http.ResponseWriter, r *http.Request, c Caller, read bool) (Run, bool) {
+	run, ok := w.S.Get(r.PathValue("id"))
+	if !ok || !sees(c, read, run) {
+		fail(rw, 404, "no such run")
+		return Run{}, false
+	}
+	return run, true
+}
+
+// Handler is every route.
+func (w *Web) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+		rw.Header().Set("Cache-Control", "no-store")
+		_, _ = rw.Write(pageHTML)
+	})
+	mux.HandleFunc("GET /runs/{id}", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = rw.Write(pageHTML)
+	})
+	mux.HandleFunc("GET /health", func(rw http.ResponseWriter, r *http.Request) { _, _ = rw.Write([]byte("ok\n")) })
+	mux.HandleFunc("POST /login", w.login)
+	mux.HandleFunc("POST /logout", func(rw http.ResponseWriter, r *http.Request) {
+		if ck, err := r.Cookie(cookieName); err == nil {
+			w.mu.Lock()
+			delete(w.sessions, ck.Value)
+			w.mu.Unlock()
+		}
+		http.SetCookie(rw, &http.Cookie{Name: cookieName, Value: "", Path: "/", MaxAge: -1})
+		rw.WriteHeader(http.StatusNoContent)
+	})
+	mux.Handle("/mcp", w.need("act", (&MCP{S: w.S}).serve))
+	if w.GW != nil {
+		w.GW.Register(mux)
+	}
+
+	mux.HandleFunc("GET /api/me", func(rw http.ResponseWriter, r *http.Request) {
+		c, read, ok := w.who(r)
+		writeJSON(rw, map[string]any{"signed_in": ok, "caller": c.Name, "owner": c.Owner, "read_only": read, "open": w.S.cfg.Open})
+	})
+	mux.HandleFunc("GET /api/info", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		writeJSON(rw, w.S.Info(c))
+	}))
+	mux.HandleFunc("GET /api/limits", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		writeJSON(rw, map[string]any{"caller": c.Name, "owner": c.Owner, "limits": c.Limits})
+	}))
+	mux.HandleFunc("GET /api/tests", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		ts, err := w.S.Tests(r.Context())
+		if err != nil {
+			fail(rw, 502, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"tests": ts})
+	}))
+	mux.HandleFunc("GET /api/runs", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if limit <= 0 || limit > 1000 {
+			limit = 200
+		}
+		since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
+		who := c.Name
+		if c.Owner || read {
+			who = q.Get("caller")
+		}
+		runs := w.S.List(who, limit, since)
+		out := make([]map[string]any, 0, len(runs))
+		for _, run := range runs {
+			out = append(out, listed(run))
+		}
+		writeJSON(rw, map[string]any{"runs": out, "budget": w.S.Budget()})
+	}))
+	mux.HandleFunc("POST /api/runs", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		var in struct {
+			Spec
+			Wait int `json:"wait"` // seconds to wait for the end (or for a workspace to be ready); 0 = answer now
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 48<<20)).Decode(&in); err != nil {
+			fail(rw, 400, "send a JSON request: "+err.Error())
+			return
+		}
+		run, err := w.S.Submit(r.Context(), c, in.Spec)
+		if err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		if in.Wait > 0 {
+			if in.Wait > 1800 {
+				in.Wait = 1800
+			}
+			run = w.S.Wait(r.Context(), run.ID, time.Duration(in.Wait)*time.Second)
+		}
+		writeJSON(rw, w.S.detail(run))
+	}))
+	mux.HandleFunc("GET /api/runs/{id}", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		run, ok := w.run(rw, r, c, read)
+		if !ok {
+			return
+		}
+		if wait, _ := strconv.Atoi(r.URL.Query().Get("wait")); wait > 0 {
+			if wait > 600 {
+				wait = 600
+			}
+			run = w.S.Wait(r.Context(), run.ID, time.Duration(wait)*time.Second)
+		}
+		writeJSON(rw, w.S.detail(run))
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/log", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		run, ok := w.run(rw, r, c, read)
+		if !ok {
+			return
+		}
+		off, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+		max, _ := strconv.ParseInt(r.URL.Query().Get("max"), 10, 64)
+		if max <= 0 || max > 4<<20 {
+			max = 1 << 20
+		}
+		if r.URL.Query().Get("forge") == "1" {
+			b, err := os.ReadFile(w.S.ForgeLogPath(run.ID))
+			if err != nil {
+				fail(rw, 404, "no Forgejo log for this run (it needs Forgejo v16 or newer, and a forge run)")
+				return
+			}
+			rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = rw.Write(b)
+			return
+		}
+		b, size, err := w.S.ReadLog(run.ID, off, max)
+		if err != nil {
+			fail(rw, 500, err.Error())
+			return
+		}
+		rw.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		rw.Header().Set("X-Log-Size", strconv.FormatInt(size, 10))
+		_, _ = rw.Write(b)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/out", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		run, ok := w.run(rw, r, c, read)
+		if !ok {
+			return
+		}
+		w.serveOut(rw, r, run.ID)
+	}))
+	mux.HandleFunc("GET /out/{file}", func(rw http.ResponseWriter, r *http.Request) {
+		id, ok := strings.CutSuffix(r.PathValue("file"), ".tar.gz")
+		q := r.URL.Query()
+		if !ok || !w.S.CheckOutLink(id, q.Get("exp"), q.Get("sig")) {
+			fail(rw, 403, "this link has expired or is wrong: ask for the run again")
+			return
+		}
+		w.serveOut(rw, r, id)
+	})
+	mux.HandleFunc("POST /api/runs/{id}/cancel", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		run, ok := w.run(rw, r, c, read)
+		if !ok {
+			return
+		}
+		run, err := w.S.Cancel(run.ID, "stopped by "+c.Name)
+		if err != nil {
+			fail(rw, 404, err.Error())
+			return
+		}
+		writeJSON(rw, w.S.detail(run))
+	}))
+	mux.HandleFunc("POST /api/runs/{id}/exec", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		run, ok := w.run(rw, r, c, read)
+		if !ok {
+			return
+		}
+		var in struct {
+			Command string `json:"command"`
+			Timeout int    `json:"timeout_seconds"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 1<<20)).Decode(&in); err != nil {
+			fail(rw, 400, "send {\"command\": \"...\"}")
+			return
+		}
+		res, err := w.S.Exec(r.Context(), run.ID, in.Command, execTimeout(in.Timeout))
+		if err != nil {
+			fail(rw, 409, err.Error())
+			return
+		}
+		writeJSON(rw, res)
+	}))
+	mux.HandleFunc("PUT /api/runs/{id}/files", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		run, ok := w.run(rw, r, c, read)
+		if !ok {
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(r.Body, 64<<20+1))
+		if err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		if err := w.S.PutFile(r.Context(), run.ID, r.URL.Query().Get("path"), data); err != nil {
+			fail(rw, 409, err.Error())
+			return
+		}
+		rw.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("GET /api/runs/{id}/files", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		run, ok := w.run(rw, r, c, read)
+		if !ok {
+			return
+		}
+		b, err := w.S.GetFile(r.Context(), run.ID, r.URL.Query().Get("path"), 64<<20)
+		if err != nil {
+			fail(rw, 404, err.Error())
+			return
+		}
+		rw.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = rw.Write(b)
+	}))
+
+	// One-off links for a Forgejo runner job: no other key works here.
+	mux.HandleFunc("GET /job/{id}/{jt}/run.sh", func(rw http.ResponseWriter, r *http.Request) {
+		if _, ok := w.S.JobAuth(r.PathValue("id"), r.PathValue("jt")); !ok {
+			fail(rw, 403, "this job link has been used up or is wrong")
+			return
+		}
+		rw.Header().Set("Content-Type", "text/x-shellscript")
+		_, _ = io.WriteString(rw, w.S.JobScript())
+	})
+	mux.HandleFunc("GET /job/{id}/{jt}/in.tar", func(rw http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if _, ok := w.S.JobAuth(id, r.PathValue("jt")); !ok {
+			fail(rw, 403, "this job link has been used up or is wrong")
+			return
+		}
+		f, err := w.S.JobIn(id)
+		if err != nil {
+			fail(rw, 404, "this run's files are gone")
+			return
+		}
+		defer f.Close()
+		rw.Header().Set("Content-Type", "application/x-tar")
+		_, _ = io.Copy(rw, f)
+	})
+	mux.HandleFunc("POST /job/{id}/{jt}/report", func(rw http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if _, ok := w.S.JobAuth(id, r.PathValue("jt")); !ok {
+			fail(rw, 403, "this job link has been used up or is wrong")
+			return
+		}
+		body := http.MaxBytesReader(rw, r.Body, w.S.cfg.MaxOutMB<<20+maxLog)
+		if err := w.S.Report(id, r.URL.Query().Get("part"), r.URL.Query().Get("exit"), body); err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		rw.WriteHeader(http.StatusNoContent)
+	})
+	return securityHeaders(mux)
+}
+
+func execTimeout(sec int) time.Duration {
+	if sec <= 0 {
+		sec = 300
+	}
+	if sec > 3600 {
+		sec = 3600
+	}
+	return time.Duration(sec) * time.Second
+}
+
+func (w *Web) serveOut(rw http.ResponseWriter, r *http.Request, id string) {
+	f, err := os.Open(w.S.OutPath(id))
+	if err != nil {
+		fail(rw, 404, "this run kept no files: write them to /work/out (or $WORKSHOP_OUT)")
+		return
+	}
+	defer f.Close()
+	rw.Header().Set("Content-Type", "application/gzip")
+	rw.Header().Set("Content-Disposition", `attachment; filename="`+id+`-out.tar.gz"`)
+	http.ServeContent(rw, r, "", time.Time{}, f)
+}
+
+// listed is a run in a listing: numbers and the plain summary, no log.
+func listed(r Run) map[string]any {
+	return map[string]any{
+		"id": r.ID, "caller": r.Caller, "kind": r.Kind, "backend": r.Backend, "state": r.State, "test": r.Spec.Test, "title": r.Spec.Title,
+		"image": r.Spec.Image, "gpu": r.Spec.GPU, "cpus": r.Spec.CPUs, "memory_mb": r.Spec.MemoryMB, "created": r.Created, "started": r.Started,
+		"finished": r.Finished, "exit_code": r.ExitCode, "peak_cores": r.PeakCores, "peak_memory_mb": r.PeakMemoryMB, "runner": r.Runner,
+		"summary": Summary(r), "link": "/runs/" + r.ID, "out_bytes": r.OutBytes, "note": r.Note, "error": r.Error,
+	}
+}
+
+func (s *Shop) detail(r Run) map[string]any {
+	return map[string]any{"run": r, "summary": Summary(r), "link": "/runs/" + r.ID, "log_tail": s.Tail(r.ID, 60), "out_url": s.OutLink(r.ID, time.Hour)}
+}
+
+// Info is what the lab offers.
+func (s *Shop) Info(c Caller) map[string]any {
+	gpus := []map[string]any{}
+	for k := range s.cfg.gpuKinds() {
+		gpus = append(gpus, map[string]any{"name": k, "local": s.cfg.LocalGPUs[k], "forge": s.cfg.ForgeRunners[k]})
+	}
+	return map[string]any{
+		"app": "workshop", "caller": c.Name, "local": s.dk != nil, "forge": s.cfg.forgeOn(), "tests_repo": s.cfg.TestsRepo,
+		"gpus": gpus, "budget": s.Budget(), "default_image": s.cfg.DefaultImage, "max_minutes": s.cfg.MaxMinutes,
+		"mcp_url": strings.TrimRight(s.cfg.PublicURL, "/") + "/mcp", "gateway": "run-gateway/1",
+	}
+}
+
+func securityHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("X-Content-Type-Options", "nosniff")
+		rw.Header().Set("Referrer-Policy", "no-referrer")
+		rw.Header().Set("X-Frame-Options", "DENY")
+		h.ServeHTTP(rw, r)
+	})
+}
+
+func (w *Web) login(rw http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(rw, r.Body, 4096)).Decode(&in)
+	if w.S.cfg.Token == "" || subtle.ConstantTimeCompare([]byte(in.Token), []byte(w.S.cfg.Token)) != 1 {
+		time.Sleep(700 * time.Millisecond)
+		fail(rw, 401, "that isn't WORKSHOP_TOKEN")
+		return
+	}
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	sid := hex.EncodeToString(b)
+	w.mu.Lock()
+	if w.sessions == nil {
+		w.sessions = map[string]time.Time{}
+	}
+	for k, exp := range w.sessions {
+		if time.Now().After(exp) {
+			delete(w.sessions, k)
+		}
+	}
+	w.sessions[sid] = time.Now().Add(30 * 24 * time.Hour)
+	w.mu.Unlock()
+	secure := strings.HasPrefix(w.S.cfg.PublicURL, "https://")
+	http.SetCookie(rw, &http.Cookie{Name: cookieName, Value: sid, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: 30 * 24 * 3600})
+	rw.WriteHeader(http.StatusNoContent)
+}
+
+func writeJSON(rw http.ResponseWriter, v any) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(rw).Encode(v)
+}
+
+func fail(rw http.ResponseWriter, code int, msg string) {
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(code)
+	_ = json.NewEncoder(rw).Encode(map[string]any{"error": msg})
+}

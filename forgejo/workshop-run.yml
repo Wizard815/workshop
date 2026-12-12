@@ -1,0 +1,46 @@
+# Workshop job on a Forgejo runner. Copy this file into the tests repo as
+# .forgejo/workflows/workshop-run.yml. Workshop dispatches it through the
+# API; it never runs on push. The job fetches its files from Workshop over a
+# one-off link (job_url), runs them in the asked-for container with the
+# asked-for CPU, memory and GPU, and sends the log, /work/out and the exit
+# code back. It needs no secrets and no checkout.
+name: workshop-run
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: runs-on label (from WORKSHOP_FORGE_RUNNERS)
+        default: ubuntu-latest
+      image:
+        description: the job's container image
+        required: true
+      options:
+        description: container options Workshop built (cpus, memory, devices)
+        default: ""
+      job_url:
+        description: one-off link back to Workshop
+        required: true
+      minutes:
+        description: time limit
+        default: "15"
+      title:
+        description: shown as the run title
+        default: workshop job
+run-name: ${{ inputs.title }}
+jobs:
+  run:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ fromJSON(inputs.minutes) }}
+    container:
+      image: ${{ inputs.image }}
+      options: ${{ inputs.options }}
+    steps:
+      - name: Workshop job
+        env:
+          JOB_URL: ${{ inputs.job_url }}
+        run: |
+          if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+            (apt-get update -qq && apt-get install -y -qq curl) >/dev/null 2>&1 || apk add --no-cache curl >/dev/null 2>&1 || dnf install -y -q curl >/dev/null 2>&1 || true
+          fi
+          if command -v curl >/dev/null 2>&1; then curl -fsSL "$JOB_URL/run.sh" -o /tmp/workshop-job.sh; else wget -qO /tmp/workshop-job.sh "$JOB_URL/run.sh"; fi
+          sh /tmp/workshop-job.sh

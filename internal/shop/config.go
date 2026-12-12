@@ -1,0 +1,177 @@
+package shop
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// GPU is how one GPU kind reaches a container on Workshop's own Docker.
+type GPU struct {
+	Devices []string `json:"devices,omitempty"` // e.g. /dev/kfd, /dev/dri (AMD)
+	NVIDIA  bool     `json:"nvidia,omitempty"`  // the NVIDIA runtime's GPUs
+	Seccomp bool     `json:"seccomp,omitempty"` // seccomp=unconfined (HIP often needs it)
+	GIDs    []string `json:"gids,omitempty"`    // groups the run joins (video, render): numbers
+}
+
+// Config is everything Workshop is told at start (from WORKSHOP_* vars).
+type Config struct {
+	Addr      string
+	PublicURL string // how runners and the dashboard reach Workshop
+	DataDir   string
+	Token     string // the owner (Wizard): everything, and the dashboard login
+	ReadToken string // read-only (Overseer)
+	Open      bool   // no login: local demo only
+	Callers   []Caller
+
+	DockerHost    string // Workshop's own Docker; "" = no local backend
+	TotalCPUs     float64
+	TotalMemoryMB int64
+	BusyLoad      float64         // load per core above which local runs wait; 0 = off
+	GPUs          map[string]GPU  // how each GPU kind is passed in (both backends)
+	LocalGPUs     map[string]bool // kinds Workshop's own Docker has
+
+	ForgeURL     string
+	ForgeToken   string
+	TestsRepo    string // owner/name: presets in tests/, and the workflow
+	TestsRef     string
+	Workflow     string            // file name in .forgejo/workflows of TestsRepo
+	ForgeRunners map[string]string // "cpu" or a GPU kind -> runs-on label
+
+	DefaultImage    string
+	DefaultCPUs     float64
+	DefaultMemoryMB int64
+	DefaultMinutes  int
+	MaxMinutes      int
+	DefaultHours    float64
+	QueueWait       time.Duration // how long a forge job may wait for a runner
+	IdlePause       time.Duration // a quiet workspace is paused after this
+	MaxInMB         int64         // repo + files sent into a run
+	MaxOutMB        int64         // /work/out brought back
+	KeepRuns        int           // finished runs kept on disk
+}
+
+// ParseLimits reads "cpus=2,memory_mb=4096,gpus=mi50|p4,runs=2,minutes=30,
+// per_hour=10,workspaces=1,hours=8,images=debian:*|python:*,network=on,backends=local|forge".
+// Anything left out is the safe default: 1 CPU, 1 GB, no GPU, 1 run,
+// 15 minutes, no workspaces, any image, network on, both backends.
+func ParseLimits(s string) (Limits, error) {
+	l := Limits{CPUs: 1, MemoryMB: 1024, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			return l, fmt.Errorf("%q: write key=value", part)
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		list := func() []string {
+			var out []string
+			for _, x := range strings.Split(v, "|") {
+				if x = strings.TrimSpace(x); x != "" && x != "none" {
+					out = append(out, x)
+				}
+			}
+			return out
+		}
+		var err error
+		switch k {
+		case "cpus":
+			l.CPUs, err = strconv.ParseFloat(v, 64)
+		case "memory_mb":
+			l.MemoryMB, err = strconv.ParseInt(v, 10, 64)
+		case "gpus", "gpu":
+			l.GPUs = list()
+		case "runs":
+			l.Runs, err = strconv.Atoi(v)
+		case "per_hour":
+			l.PerHour, err = strconv.Atoi(v)
+		case "minutes":
+			l.Minutes, err = strconv.Atoi(v)
+		case "workspaces":
+			l.Workspaces, err = strconv.Atoi(v)
+		case "hours":
+			l.Hours, err = strconv.ParseFloat(v, 64)
+		case "images":
+			l.Images = list()
+		case "network":
+			l.Network = v == "on" || v == "1" || v == "true" || v == "yes"
+		case "backends":
+			l.Backends = list()
+		default:
+			return l, fmt.Errorf("%q: unknown limit (cpus, memory_mb, gpus, runs, per_hour, minutes, workspaces, hours, images, network, backends)", k)
+		}
+		if err != nil {
+			return l, fmt.Errorf("%s=%s: %v", k, v, err)
+		}
+	}
+	if l.Workspaces > 0 && l.Hours == 0 {
+		l.Hours = 8
+	}
+	return l, nil
+}
+
+// ParseGPUs reads "mi50=/dev/kfd+/dev/dri+seccomp+gid:44+gid:109,p4=nvidia".
+func ParseGPUs(s string) (map[string]GPU, error) {
+	out := map[string]GPU{}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, v, ok := strings.Cut(part, "=")
+		name = strings.TrimSpace(name)
+		if !ok || !reName.MatchString(name) {
+			return nil, fmt.Errorf("%q: write name=/dev/a+/dev/b or name=nvidia", part)
+		}
+		var g GPU
+		for _, d := range strings.Split(v, "+") {
+			d = strings.TrimSpace(d)
+			switch {
+			case d == "nvidia":
+				g.NVIDIA = true
+			case d == "seccomp":
+				g.Seccomp = true
+			case strings.HasPrefix(d, "gid:"):
+				if _, err := strconv.Atoi(d[4:]); err != nil {
+					return nil, fmt.Errorf("%s: %q: a group is gid:<number>", name, d)
+				}
+				g.GIDs = append(g.GIDs, d[4:])
+			case strings.HasPrefix(d, "/dev/") && !strings.Contains(d, ".."):
+				g.Devices = append(g.Devices, d)
+			case d == "":
+			default:
+				return nil, fmt.Errorf("%s: %q is not a /dev path or nvidia", name, d)
+			}
+		}
+		out[name] = g
+	}
+	return out, nil
+}
+
+// ParseMap reads "a=b,c=d".
+func ParseMap(s string) map[string]string {
+	out := map[string]string{}
+	for _, part := range strings.Split(s, ",") {
+		if k, v, ok := strings.Cut(part, "="); ok && strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+	}
+	return out
+}
+
+// gpuKinds is every GPU kind known on either backend.
+func (c Config) gpuKinds() map[string]bool {
+	m := map[string]bool{}
+	for k := range c.GPUs {
+		if c.LocalGPUs[k] || c.ForgeRunners[k] != "" {
+			m[k] = true
+		}
+	}
+	return m
+}
+
+func (c Config) forgeOn() bool { return c.ForgeURL != "" && c.TestsRepo != "" && c.Workflow != "" }

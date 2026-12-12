@@ -1,0 +1,66 @@
+# API
+
+Every call takes `Authorization: Bearer <key>`. A caller sees only its own
+runs (the owner and the read key see all).
+
+## A request
+
+Same fields everywhere (`POST /api/runs`, MCP `run_job`, gateway `job`'s `spec`):
+
+```json
+{"test": "smoke", "title": "…", "image": "debian:bookworm-slim", "cpus": 2, "memory_mb": 2048,
+ "shm_mb": 1024, "gpu": "", "packages": ["curl"], "setup": "pip install -r req.txt",
+ "command": "make test", "env": {"MODE": "fast"}, "repo": "wizard/app", "ref": "main", "dir": "",
+ "files": {"in.txt": "text"}, "files_b64": {"pic.heic": "…"}, "minutes": 15, "network": false,
+ "backend": "auto", "keep": false, "hours": 8, "session": "", "wait": 120}
+```
+
+Inside the container: `/work` (`/work/repo` with the repo), the command runs in
+the repo folder (or `/work`), `$WORKSHOP_OUT` = `/work/out` comes back as a
+`.tar.gz`. `keep: true` makes a workspace; `session` names it.
+
+## /api
+
+| Call | What |
+|---|---|
+| `POST /api/runs` | start; `wait` seconds waits for the end (or a ready workspace) |
+| `GET /api/runs?since=<unix>&caller=` | runs, newest first, no logs (Overseer) |
+| `GET /api/runs/{id}?wait=` | one run, its summary, the log's end, an `out_url` (1 h) |
+| `GET /api/runs/{id}/log?offset=&max=` | the log (`X-Log-Size`); `?forge=1` the runner's own log |
+| `GET /api/runs/{id}/out` | `/work/out` as `.tar.gz` |
+| `POST /api/runs/{id}/cancel` | stop a job, close a workspace |
+| `POST /api/runs/{id}/exec` | `{"command", "timeout_seconds"}` → `{exit_code, output}` (workspaces) |
+| `PUT /api/runs/{id}/files?path=` / `GET …` | write or read a file under `/work` (workspaces) |
+| `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered, your limits |
+
+A run has `summary` (one plain line, no hosts or paths) and `link`
+(`/runs/<id>`) for posting elsewhere.
+
+## /mcp
+
+Streamable HTTP, JSON answers. Tools: `run_job`, `get_run`, `read_log`,
+`list_runs`, `cancel_run`, `list_tests`, `workshop_info`, `start_workspace`,
+`workspace_exec`, `workspace_write_file`, `workspace_read_file`. The read key
+can't use MCP.
+
+## Run gateway (`/v1`)
+
+`run-gateway/1` ([gateway.md](gateway.md)), with the same keys. Ops: `job`
+(changes: needs the run scope), `tests`, `limits`. `job` args are strings:
+`test`, `command`, `image`, `cpus`, `memory_mb`, `shm_mb`, `gpu`, `packages`
+(space-separated), `setup`, `repo`, `ref`, `dir`, `minutes`, `network`
+(on/off), `backend`, `title`, `env`/`files`/`files_b64` (JSON objects), or
+`spec` (the whole request as JSON). The run's `note` becomes the title.
+Limits are checked before the run exists.
+
+The output (JSON) is the result: `workshop_run`, `link`, `summary`, `state`,
+`passed`, `exit_code`, `seconds`, `peak_cores`, `peak_memory_mb`,
+`image_digest`, `backend`, `runner`, `forge_url`, `out_url` (expires in an
+hour) and `log_tail` (the last 64 KB). A job that didn't pass ends `failed`
+with the same output. Workspaces aren't on the gateway: use `/api`.
+
+## What goes wrong
+
+- Logs can hold secrets the job printed. Keys in links (`?token=`, `jt=`,
+  `sig=`, job links) are blanked before they're stored; anything else isn't.
+- `wait` answers early if the client gives up; the run carries on.
