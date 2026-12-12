@@ -189,6 +189,42 @@ func (w *Web) Handler() http.Handler {
 		}
 		writeJSON(rw, w.S.detail(run))
 	}))
+	mux.HandleFunc("GET /api/history", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		q, err := HistoryQuery(c, read, r.URL.Query())
+		if err != nil {
+			fail(rw, 403, err.Error())
+			return
+		}
+		rows, err := w.S.History(q)
+		if err != nil {
+			fail(rw, 500, err.Error())
+			return
+		}
+		next := ""
+		if len(rows) > 0 && len(rows) == q.Limit {
+			next = rows[len(rows)-1].ID
+		}
+		writeJSON(rw, map[string]any{"runs": rows, "next_before": next})
+	}))
+	mux.HandleFunc("GET /api/history/{id}", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		out, ok := w.S.HistoryRun(c, read, r.PathValue("id"), !read || c.Owner)
+		if !ok {
+			fail(rw, 404, "no such run in the history")
+			return
+		}
+		writeJSON(rw, out)
+	}))
+	mux.HandleFunc("GET /api/stats", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		v := r.URL.Query()
+		v.Del("log")
+		q, _ := HistoryQuery(c, read, v)
+		st, err := w.S.Stats(q)
+		if err != nil {
+			fail(rw, 500, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"callers": st})
+	}))
 	mux.HandleFunc("GET /api/runs/{id}/log", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		run, ok := w.run(rw, r, c, read)
 		if !ok {

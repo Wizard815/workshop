@@ -19,6 +19,12 @@ Inside the container: `/work` (`/work/repo` with the repo), the command runs in
 the repo folder (or `/work`), `$WORKSHOP_OUT` = `/work/out` comes back as a
 `.tar.gz`. `keep: true` makes a workspace; `session` names it.
 
+Leave out `cpus`, `memory_mb` or `gpu` and Workshop picks a worker size: the
+CPU worker, or the GPU worker when the request looks like it needs a GPU, and
+once more on the GPU worker if a CPU job fails with a GPU error (see
+[gpu.md](gpu.md)). `"gpu": "none"` keeps it on the CPU worker.
+`GET /api/info` shows your `workers`.
+
 ## /api
 
 | Call | What |
@@ -31,6 +37,9 @@ the repo folder (or `/work`), `$WORKSHOP_OUT` = `/work/out` comes back as a
 | `POST /api/runs/{id}/cancel` | stop a job, close a workspace |
 | `POST /api/runs/{id}/exec` | `{"command", "timeout_seconds"}` → `{exit_code, output}` (workspaces) |
 | `PUT /api/runs/{id}/files?path=` / `GET …` | write or read a file under `/work` (workspaces) |
+| `GET /api/history?q=&log=&state=&kind=&gpu=&caller=&since=&until=&limit=&before=` | the history database: every run ever, newest first, kept after its folder is cleaned up. `log` searches the kept end of logs (not for the read key). Page with `before=<next_before>` |
+| `GET /api/history/{id}` | one run from the history, with the end of its log (not for the read key) |
+| `GET /api/stats?since=&caller=` | per caller: runs, states, GPU runs, GPU retries, CPU-minutes, average time |
 | `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered, your limits |
 
 A run has `summary` (one plain line, no hosts or paths) and `link`
@@ -39,7 +48,7 @@ A run has `summary` (one plain line, no hosts or paths) and `link`
 ## /mcp
 
 Streamable HTTP, JSON answers. Tools: `run_job`, `get_run`, `read_log`,
-`list_runs`, `cancel_run`, `list_tests`, `workshop_info`, `start_workspace`,
+`list_runs`, `search_history`, `cancel_run`, `list_tests`, `workshop_info`, `start_workspace`,
 `workspace_exec`, `workspace_write_file`, `workspace_read_file`. The read key
 can't use MCP.
 

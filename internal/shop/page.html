@@ -116,6 +116,24 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
       </table>
       <p id="runsStatus" class="muted" role="status" aria-live="polite" style="padding:8px"></p>
     </div>
+    <div class="card">
+      <h2 style="margin-top:0" id="hh">History</h2>
+      <p class="muted" style="margin-top:0">Every run is kept in the history database, even after its folder is cleaned up.</p>
+      <form id="histForm" class="row" aria-labelledby="hh">
+        <label style="flex:1;min-width:180px">Words<input id="h_q" placeholder="title, test, image or command"></label>
+        <label style="flex:1;min-width:180px" id="h_logLabel">In the log<input id="h_log" placeholder="e.g. CUDA"></label>
+        <label>State<select id="h_state"><option value="">any</option><option>passed</option><option>failed</option><option>error</option><option>timeout</option><option>cancelled</option><option>ended</option></select></label>
+        <label>Since<select id="h_days"><option value="1">a day</option><option value="7" selected>a week</option><option value="30">a month</option><option value="">ever</option></select></label>
+        <button type="submit">Search</button>
+      </form>
+      <div id="histStats" class="muted" style="margin:8px 0"></div>
+      <table aria-describedby="histStatus">
+        <thead><tr><th>Run</th><th>State</th><th>Caller</th><th>What</th><th>Size</th><th>When</th></tr></thead>
+        <tbody id="hist"></tbody>
+      </table>
+      <p id="histStatus" class="muted" role="status" aria-live="polite"></p>
+      <pre class="log hidden" id="histLog" aria-label="End of the log from the history"></pre>
+    </div>
   </section>
 
   <section id="detail" class="hidden">
@@ -173,7 +191,7 @@ function show(id) { for (const s of ['login', 'list', 'detail']) $(s).classList.
 function route() {
   clearTimeout(timer);
   const m = location.pathname.match(/^\/runs\/([\w-]+)/);
-  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); }
+  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); $('h_logLabel').classList.toggle('hidden', me.read_only); hist(); }
 }
 async function list() {
   try {
@@ -200,6 +218,38 @@ async function list() {
 }
 $('runs').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) go('/runs/' + tr.dataset.id); });
 $('runs').addEventListener('keydown', e => { if (e.key === 'Enter') { const tr = e.target.closest('tr[data-id]'); if (tr) go('/runs/' + tr.dataset.id); } });
+async function hist(e) {
+  if (e) e.preventDefault();
+  const p = new URLSearchParams({ limit: '100' });
+  if ($('h_q').value) p.set('q', $('h_q').value);
+  if ($('h_log').value && !me.read_only) p.set('log', $('h_log').value);
+  if ($('h_state').value) p.set('state', $('h_state').value);
+  if ($('h_days').value) p.set('since', Math.floor(Date.now() / 1000 - 86400 * +$('h_days').value));
+  try {
+    const [d, st] = await Promise.all([api('/api/history?' + p), api('/api/stats?' + (p.has('since') ? 'since=' + p.get('since') : ''))]);
+    $('hist').innerHTML = d.runs.map(r => `<tr class="click" data-id="${esc(r.id)}" tabindex="0">
+      <td class="mono">${esc(r.id)}<div class="muted">${esc(r.kind)}${r.retry_of ? ' · GPU retry' : ''}</div></td>
+      <td><span class="badge ${esc(r.state)}">${esc(r.state)}</span>${r.exit_code != null ? ` <span class="muted">exit ${r.exit_code}</span>` : ''}</td>
+      <td>${esc(r.caller)}</td>
+      <td>${esc(r.title || r.test)}<div class="muted mono">${esc(r.image)}</div></td>
+      <td>${r.cpus} CPU, ${r.memory_mb} MB${r.gpu ? ', GPU ' + esc(r.gpu) : ''}</td>
+      <td>${ago(r.created)}<div class="muted">${dur(r.started, r.finished)}</div></td></tr>`).join('');
+    $('histStatus').textContent = d.runs.length ? `${d.runs.length} runs found` : 'Nothing found.';
+    $('histStats').textContent = (st.callers || []).map(c => `${c.caller}: ${c.runs} runs, ${Object.entries(c.states).map(([k, v]) => v + ' ' + k).join(', ')}${c.gpu_runs ? ', ' + c.gpu_runs + ' on a GPU' : ''}${c.gpu_retries ? ' (' + c.gpu_retries + ' retries)' : ''}, ${c.cpu_minutes.toFixed(1)} CPU-min`).join(' · ');
+  } catch (err) { $('histStatus').textContent = 'The history isn\'t answering: ' + err.message; }
+}
+async function histOpen(id) {
+  try {
+    const d = await api('/api/history/' + id);
+    if (d.kept) { go('/runs/' + id); return; }
+    $('histLog').classList.remove('hidden');
+    $('histLog').textContent = `${d.summary || id}\n(the run's folder is cleaned up; this is the end of its log from the history)\n\n` + (d.log_tail || '(no log kept)');
+    $('histLog').scrollIntoView({ block: 'nearest' });
+  } catch (err) { $('histStatus').textContent = err.message; }
+}
+$('histForm').onsubmit = hist;
+$('hist').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) histOpen(tr.dataset.id); });
+$('hist').addEventListener('keydown', e => { if (e.key === 'Enter') { const tr = e.target.closest('tr[data-id]'); if (tr) histOpen(tr.dataset.id); } });
 $('filterCaller').onchange = $('filterState').onchange = () => { clearTimeout(timer); list(); };
 function go(p) { history.pushState(null, '', p); route(); }
 window.onpopstate = route;
@@ -216,7 +266,7 @@ async function detail() {
       ['Size', `${s.cpus} CPU, ${s.memory_mb} MB${s.shm_mb ? ', shm ' + s.shm_mb + ' MB' : ''}${s.gpu ? ', GPU ' + s.gpu : ''}`], ['Network', s.network === false ? 'off' : 'on'],
       ['Time limit', s.keep ? (s.hours + ' h (workspace)') : (s.minutes + ' min')], ['Packages', (s.packages || []).join(' ')], ['Repo', s.repo ? `${s.repo}@${s.ref}${s.dir ? ' /' + s.dir : ''}` : ''],
       ['Started', r.started ? new Date(r.started * 1000).toLocaleString() : ''], ['Took', dur(r.started, r.finished)], ['Peak', r.peak_memory_mb ? `${r.peak_memory_mb} MB, ${r.peak_cores} cores` : ''],
-      ['Expires', r.expires ? new Date(r.expires * 1000).toLocaleString() : ''], ['Command', s.command || '']].filter(x => x[1]);
+      ['Expires', r.expires ? new Date(r.expires * 1000).toLocaleString() : ''], ['GPU worker', r.gpu_reason || ''], ['Retry of', r.retry_of || ''], ['Tried again as', r.retried_as && r.retried_as !== '(starting)' ? r.retried_as : ''], ['Command', s.command || '']].filter(x => x[1]);
     $('dKV').innerHTML = kv.map(([k, v]) => `<div>${esc(k)}</div><div class="mono" style="white-space:pre-wrap">${esc(v)}</div>`).join('');
     $('outBtn').classList.toggle('hidden', !r.out_bytes); $('outBtn').href = `/api/runs/${r.id}/out`;
     $('forgeBtn').classList.toggle('hidden', !r.forge_url); $('forgeBtn').href = r.forge_url || '#';

@@ -57,13 +57,24 @@ func (s *Shop) runForge(id string) {
 		s.end(id, Errored, err.Error(), nil)
 		return
 	}
+	stopped := false
 	s.set(id, func(x *Run) {
-		x.State, x.Note = Waiting, "sent to Forgejo, waiting for a "+label+" runner"
 		if runID > 0 {
 			x.ForgeRun = runID
 			x.ForgeURL = fmt.Sprintf("%s/%s/actions/runs/%d", strings.TrimRight(s.cfg.ForgeURL, "/"), s.cfg.TestsRepo, runID)
 		}
+		if !x.Active() {
+			stopped = true // cancelled while it was being sent; never bring it back
+			return
+		}
+		x.State, x.Note = Waiting, "sent to Forgejo, waiting for a "+label+" runner"
 	})
+	if stopped {
+		if runID > 0 {
+			_ = s.fj.Cancel(ctx, s.cfg.TestsRepo, runID)
+		}
+		return
+	}
 	s.appendLog(id, fmt.Sprintf("== workshop: sent to Forgejo (%s, runs-on %s)\n", s.cfg.TestsRepo, label))
 	s.watchForge(id)
 }

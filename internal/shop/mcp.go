@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -81,6 +84,8 @@ func tools() []tool {
 		{Name: "read_log", Description: "Read a run's full log from offset (bytes). A negative offset reads from the end.",
 			InputSchema: schema(`"id": {"type": "string"}, "offset": {"type": "integer"}, "max_bytes": {"type": "integer"}`, "id"), Annotations: ro},
 		{Name: "list_runs", Description: "Your recent runs, newest first.", InputSchema: schema(`"limit": {"type": "integer"}`), Annotations: ro},
+		{Name: "search_history", Description: "Search your past runs, kept after their folders are cleaned up: by words in the title, test, image or command (query), words in the log (in_log), state (passed, failed, ...), gpu, or the last N days. Give id to get one run with the end of its log.",
+			InputSchema: schema(`"query": {"type": "string"}, "in_log": {"type": "string"}, "state": {"type": "string"}, "gpu": {"type": "string"}, "days": {"type": "number"}, "id": {"type": "string"}, "limit": {"type": "integer"}`), Annotations: ro},
 		{Name: "cancel_run", Description: "Stop a job, or close a workspace.", InputSchema: schema(`"id": {"type": "string"}`, "id")},
 		{Name: "list_tests", Description: "The named tests (tests/<name>.yaml in the tests repo).", InputSchema: schema(""), Annotations: ro},
 		{Name: "workshop_info", Description: "What this Workshop offers (GPU kinds, backends, room left) and your limits.", InputSchema: schema(""), Annotations: ro},
@@ -229,6 +234,10 @@ func (m *MCP) call(ctx context.Context, c Caller, name string, args json.RawMess
 		Content    *string `json:"content"`
 		ContentB64 string  `json:"content_b64"`
 		Session    string  `json:"session"`
+		Query      string  `json:"query"`
+		InLog      string  `json:"in_log"`
+		State      string  `json:"state"`
+		Days       float64 `json:"days"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %v", err)
@@ -286,6 +295,35 @@ func (m *MCP) call(ctx context.Context, c Caller, name string, args json.RawMess
 			out = append(out, listed(r))
 		}
 		return jsonText(out), nil
+	case "search_history":
+		if a.ID != "" {
+			out, ok := s.HistoryRun(c, false, a.ID, true)
+			if !ok {
+				return "", errors.New("no such run in your history")
+			}
+			return jsonText(out), nil
+		}
+		v := url.Values{}
+		v.Set("q", a.Query)
+		v.Set("log", a.InLog)
+		v.Set("state", a.State)
+		v.Set("gpu", a.GPU)
+		v.Set("limit", strconv.Itoa(a.Limit))
+		if a.Days > 0 {
+			v.Set("since", strconv.FormatInt(s.now().Add(-time.Duration(a.Days*24*float64(time.Hour))).Unix(), 10))
+		}
+		q, err := HistoryQuery(c, false, v)
+		if err != nil {
+			return "", err
+		}
+		if q.Limit <= 0 || q.Limit > 100 {
+			q.Limit = 20
+		}
+		rows, err := s.History(q)
+		if err != nil {
+			return "", err
+		}
+		return jsonText(rows), nil
 	case "cancel_run":
 		if _, err := m.own(c, a.ID); err != nil {
 			return "", err

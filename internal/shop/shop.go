@@ -29,6 +29,7 @@ import (
 
 	"github.com/wizard815/workshop/internal/docker"
 	"github.com/wizard815/workshop/internal/forge"
+	"github.com/wizard815/workshop/internal/store"
 	"gopkg.in/yaml.v3"
 )
 
@@ -110,6 +111,13 @@ func (r *Run) view() Run {
 		}
 		v.Spec.Files = files
 	}
+	if len(v.Spec.FilesB64) > 0 {
+		files := map[string]string{}
+		for k, val := range v.Spec.FilesB64 {
+			files[k] = fmt.Sprintf("(%d bytes, base64)", len(val))
+		}
+		v.Spec.FilesB64 = files
+	}
 	if len(v.Spec.Env) > 0 {
 		env := map[string]string{}
 		for k := range v.Spec.Env {
@@ -134,6 +142,9 @@ type Shop struct {
 	key   []byte
 	wg    sync.WaitGroup
 	quit  chan struct{}
+
+	db      *store.Store // run history (history.db)
+	closeDB sync.Once
 }
 
 // Close stops following Forgejo runs and waits for background work. Live
@@ -145,6 +156,7 @@ func (s *Shop) Close() {
 		close(s.quit)
 	}
 	s.wg.Wait()
+	s.closeDB.Do(func() { _ = s.db.Close() })
 }
 
 func (s *Shop) goBG(f func()) {
@@ -160,7 +172,11 @@ func New(cfg Config, dk *docker.Client, fj *forge.Client) (*Shop, error) {
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "runs"), 0o755); err != nil {
 		return nil, err
 	}
-	s := &Shop{cfg: cfg, dk: dk, fj: fj, runs: map[string]*Run{}, stop: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), now: time.Now, quit: make(chan struct{})}
+	db, err := store.Open(filepath.Join(cfg.DataDir, "history.db"))
+	if err != nil {
+		return nil, err
+	}
+	s := &Shop{cfg: cfg, dk: dk, fj: fj, db: db, runs: map[string]*Run{}, stop: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), now: time.Now, quit: make(chan struct{})}
 	dirs, _ := os.ReadDir(filepath.Join(cfg.DataDir, "runs"))
 	for _, d := range dirs {
 		b, err := os.ReadFile(filepath.Join(cfg.DataDir, "runs", d.Name(), "run.json"))
@@ -170,6 +186,13 @@ func New(cfg Config, dk *docker.Client, fj *forge.Client) (*Shop, error) {
 		var r Run
 		if json.Unmarshal(b, &r) == nil && r.ID == d.Name() {
 			s.runs[r.ID] = &r
+			// The folders are the truth: bring the history up to date.
+			s.record(&r)
+			if !r.Active() {
+				if _, ok := s.db.Log(r.ID); !ok {
+					_ = s.db.PutLog(r.ID, s.Tail(r.ID, historyLines))
+				}
+			}
 		}
 	}
 	return s, nil
@@ -200,6 +223,25 @@ func (s *Shop) save(r *Run) {
 	tmp := filepath.Join(s.dir(r.ID), "run.json.tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err == nil {
 		_ = os.Rename(tmp, filepath.Join(s.dir(r.ID), "run.json"))
+	}
+	s.record(r)
+}
+
+// historyLines is how much of a finished run's log the history keeps.
+const historyLines = 400
+
+// record writes the run to the history database.
+func (s *Shop) record(r *Run) {
+	v := r.view()
+	b, _ := json.Marshal(v)
+	if err := s.db.Put(store.Row{
+		ID: v.ID, Caller: v.Caller, Kind: v.Kind, Backend: v.Backend, State: v.State, Title: v.Spec.Title, Test: v.Spec.Test,
+		Image: v.Spec.Image, GPU: v.Spec.GPU, CPUs: v.Spec.CPUs, MemoryMB: v.Spec.MemoryMB, Command: firstLine(v.Spec.Command, 500),
+		Runner: v.Runner, Created: v.Created, Started: v.Started, Finished: v.Finished, ExitCode: v.ExitCode, Error: v.Error,
+		Note: v.Note, RetryOf: v.RetryOf, RetriedAs: v.RetriedAs, PeakMemoryMB: v.PeakMemoryMB, PeakCores: v.PeakCores,
+		LogBytes: v.LogBytes, OutBytes: v.OutBytes, JSON: string(b),
+	}); err != nil {
+		log.Printf("history: %s: %v", r.ID, err)
 	}
 }
 
@@ -259,6 +301,9 @@ func (s *Shop) end(id, state, msg string, exit *int) bool {
 	s.mu.Unlock()
 	if done {
 		s.appendLog(id, fmt.Sprintf("== workshop: %s %s\n", state, msg))
+		if err := s.db.PutLog(id, s.Tail(id, historyLines)); err != nil {
+			log.Printf("history: log of %s: %v", id, err)
+		}
 		if retry != nil {
 			s.retryOnGPU(*retry, retryCaller, retryWhy)
 		}

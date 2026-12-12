@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/wizard815/workshop/internal/docker"
 	"github.com/wizard815/workshop/internal/forge"
 	"github.com/wizard815/workshop/internal/gateway"
+	"github.com/wizard815/workshop/internal/store"
 )
 
 const (
@@ -712,5 +714,84 @@ func TestRunner_GPURetryAfterGPUError(t *testing.T) {
 	nogpu := Caller{Name: "faith", Limits: lim(t, "cpus=1,memory_mb=1024,runs=3,network=on")}
 	if r := fail(nogpu, Spec{Command: "python x.py", Image: "alpine:3.20"}, "No CUDA GPUs are available\n"); r.RetriedAs != "" {
 		t.Fatal("retried for a caller with no GPU")
+	}
+}
+
+func TestHTTP_HistoryDatabase(t *testing.T) {
+	ff := newFakeForge(t)
+	cfg := testConfig(t, ff)
+	cfg.Callers[0].Limits = lim(t, "cpus=1,memory_mb=1024,minutes=10,runs=3,network=on")
+	cfg.KeepRuns = 1
+	s := newShop(t, cfg, nil)
+	titan, _ := s.Caller(titanKey)
+	one := 1
+	var ids []string
+	for i, msg := range []string{"token=abc123 assert failed in parser", "all good"} {
+		r, err := s.Submit(context.Background(), titan, Spec{Command: "make test-" + strconv.Itoa(i), Image: "alpine:3.20", Env: map[string]string{"K": "secret-env"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.appendLog(r.ID, msg+"\n")
+		s.end(r.ID, Failed, "exit 1", &one)
+		ids = append(ids, r.ID)
+	}
+	s.prune() // keeps 1 folder; the history keeps both
+	if _, ok := s.Get(ids[0]); ok {
+		ids[0], ids[1] = ids[1], ids[0] // same second: either may go
+	}
+	if _, ok := s.Get(ids[0]); ok {
+		t.Fatal("prune kept both runs")
+	}
+	srv := httptest.NewServer((&Web{S: s}).Handler())
+	defer srv.Close()
+	get := func(path, key string) (int, map[string]any, string) {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		return resp.StatusCode, m, string(b)
+	}
+	word := "parser" // a word only in the pruned run's log
+	if t0, _ := s.db.Log(ids[0]); !strings.Contains(t0, word) {
+		word = "good"
+	}
+	code, m, _ := get("/api/history?log="+word, titanKey)
+	if runs, _ := m["runs"].([]any); code != 200 || len(runs) != 1 || runs[0].(map[string]any)["id"] != ids[0] {
+		t.Fatalf("titan log search: %d %v", code, m)
+	}
+	code, m, body := get("/api/history/"+ids[0], titanKey)
+	if code != 200 || m["kept"] != false || !strings.Contains(m["log_tail"].(string), word) {
+		t.Fatalf("pruned run from history: %d %v", code, m)
+	}
+	if strings.Contains(body, "abc123") || strings.Contains(body, "secret-env") {
+		t.Fatalf("history leaked a secret: %s", body)
+	}
+	// Other callers see nothing of titan's; the read key sees rows but no logs.
+	if code, m, _ := get("/api/history", faithKey); code != 200 || len(m["runs"].([]any)) != 0 {
+		t.Fatalf("faith saw titan's history: %v", m)
+	}
+	if code, _, _ := get("/api/history/"+ids[0], faithKey); code != 404 {
+		t.Fatalf("faith read titan's run: %d", code)
+	}
+	if code, _, _ := get("/api/history?log=parser", readKey); code != 403 {
+		t.Fatalf("read key searched logs: %d", code)
+	}
+	if code, m, _ := get("/api/history/"+ids[0], readKey); code != 200 || m["log_tail"] != nil {
+		t.Fatalf("read key got a log: %v", m)
+	}
+	code, m, _ = get("/api/stats", readKey)
+	if st, _ := m["callers"].([]any); code != 200 || len(st) != 1 || st[0].(map[string]any)["runs"].(float64) != 2 {
+		t.Fatalf("stats: %v", m)
+	}
+	// A restart rebuilds nothing it already has and keeps the rest.
+	s.Close()
+	s2 := newShop(t, cfg, nil)
+	if rows, _ := s2.History(store.Query{}); len(rows) != 2 {
+		t.Fatalf("after restart: %d rows", len(rows))
 	}
 }

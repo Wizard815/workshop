@@ -17,6 +17,7 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `WORKSHOP_GPU`, `WORKSHOP_GPU_CPUS`, `WORKSHOP_GPU_MEMORY_MB`, `WORKSHOP_GPU_SHM_MB` | none, 4, 8192, 2048 | the GPU worker: what a request gets when it names no GPU but looks like it needs one (cuda, rocm, torch.cuda, `-ngl`, ...). Only for callers whose limits list that GPU |
 | `WORKSHOP_GPU_RETRY` | `on` | a job that named no GPU, ran on the CPU worker and failed with a GPU error ("No CUDA GPUs are available", `hipErrorNoDevice`, ...) is started once more on the GPU worker; waiting on the first run gives the retry's answer (`retried_as`, `retry_of`) |
 | `WORKSHOP_DEFAULTS_<NAME>` | | a caller's own worker size: `cpus=0.5,memory_mb=512,image=...,minutes=5,gpu=p4\|none`. Must fit its limits |
+| `WORKSHOP_DATA` (files) | | `runs/<id>/` per run (run.json, output.log, out.tar.gz; the newest `WORKSHOP_KEEP_RUNS`) and `history.db` (SQLite: every run, plus the last 400 log lines; rebuilt from the folders if lost) |
 | `WORKSHOP_MAX_MINUTES` | `360` | longest job for anyone |
 | `WORKSHOP_IDLE_PAUSE` | `10m` | a quiet workspace is paused after this |
 | `WORKSHOP_QUEUE_WAIT` | `2h` | how long a Forgejo job may wait for a runner |
