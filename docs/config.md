@@ -7,8 +7,8 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 |---|---|---|
 | `WORKSHOP_TOKEN` | (required) | your key: everything, and the dashboard login |
 | `WORKSHOP_READ_TOKEN` | | read-only key (Overseer): all runs, no starting |
-| `WORKSHOP_PUBLIC_URL` | `http://localhost:8160` | how runners and links reach Workshop |
-| `WORKSHOP_ADDR` | `:8160` | listen address |
+| `WORKSHOP_PUBLIC_URL` | `http://localhost:8175` | how runners and links reach Workshop |
+| `WORKSHOP_ADDR` | `:8175` | listen address |
 | `WORKSHOP_DATA` | `/data` | runs, logs, `/work/out` files |
 | `WORKSHOP_DOCKER_HOST` | set in the image | Workshop's own Docker; empty = Forgejo only |
 | `WORKSHOP_TOTAL_CPUS`, `WORKSHOP_TOTAL_MEMORY_MB` | `4`, `8192` | room for all local runs together; more waits in a queue |

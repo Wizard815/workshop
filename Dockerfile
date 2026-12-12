@@ -22,6 +22,6 @@ ENV WORKSHOP_DATA=/data \
     DOCKER_HOST=unix:///run/workshop-docker/docker.sock \
     WORKSHOP_DOCKER_HOST=unix:///run/workshop-docker/docker.sock \
     DOCKER_TLS_CERTDIR=
-EXPOSE 8160
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD wget -qO- http://127.0.0.1:8160/health || exit 1
+EXPOSE 8175
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD wget -qO- http://127.0.0.1:8175/health || exit 1
 ENTRYPOINT ["/usr/local/bin/workshop-entrypoint"]

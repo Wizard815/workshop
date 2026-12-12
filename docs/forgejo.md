@@ -34,7 +34,7 @@ own token and sends them in.
 - **404 on dispatch:** the workflow file isn't on `WORKSHOP_TESTS_REF` of the
   tests repo, or the token can't see it.
 - **The runner can't reach Workshop:** `WORKSHOP_PUBLIC_URL` must be an
-  address the job containers can open (on `ai_net`: `http://workshop:8160`).
+  address the job containers can open (on `ai_net`: `http://workshop:8175`).
 - **Runner config:** keep `privileged: false` and `valid_volumes: []` in the
   runner's config, so a job can't mount host folders. Only Workshop should
   hold a token that starts this workflow; anyone who can start it picks the

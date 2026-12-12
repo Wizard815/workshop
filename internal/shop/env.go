@@ -49,8 +49,8 @@ func ConfigFromEnv(env []string) (Config, error) {
 		return d
 	}
 	c := Config{
-		Addr:      get("WORKSHOP_ADDR", ":8160"),
-		PublicURL: strings.TrimRight(get("WORKSHOP_PUBLIC_URL", "http://localhost:8160"), "/"),
+		Addr:      get("WORKSHOP_ADDR", ":8175"),
+		PublicURL: strings.TrimRight(get("WORKSHOP_PUBLIC_URL", "http://localhost:8175"), "/"),
 		DataDir:   get("WORKSHOP_DATA", "/data"),
 		Token:     get("WORKSHOP_TOKEN", ""),
 		ReadToken: get("WORKSHOP_READ_TOKEN", ""),

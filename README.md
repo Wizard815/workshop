@@ -31,10 +31,10 @@ cp .env.example .env     # set WORKSHOP_TOKEN at least (openssl rand -hex 24)
 docker compose up -d --build
 ```
 
-Open `http://<server>:8160` and log in with `WORKSHOP_TOKEN`.
+Open `http://<server>:8175` and log in with `WORKSHOP_TOKEN`.
 
 ```sh
-curl -H "Authorization: Bearer $KEY" http://workshop:8160/api/runs -d '{
+curl -H "Authorization: Bearer $KEY" http://workshop:8175/api/runs -d '{
   "image": "python:3.12-slim", "cpus": 2, "memory_mb": 2048,
   "files": {"t.py": "print(2+2)"}, "command": "python t.py", "wait": 120}'
 ```

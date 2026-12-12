@@ -2,7 +2,7 @@
 # and workspaces live. Runs never see the host's Docker.
 #   cp .env.example .env   (set WORKSHOP_TOKEN at least)
 #   docker compose up -d --build
-# Dashboard: http://<server>:8160   MCP: /mcp   run gateway: /v1/runs
+# Dashboard: http://<server>:8175   MCP: /mcp   run gateway: /v1/runs
 services:
   workshop:
     build: .
@@ -17,7 +17,7 @@ services:
       # - /dev/kfd
       # - /dev/dri
     ports:
-      - "${WORKSHOP_PORT:-8160}:8160"
+      - "${WORKSHOP_PORT:-8175}:8175"
     env_file: .env
     # Every run lives inside this container, so these caps hold for all runs
     # together: tests can't take more than this from the rest of the server,
