@@ -143,6 +143,19 @@ type Caller struct {
 	Hash   [32]byte `json:"-"` // sha256 of the key; the key itself is not kept
 	Owner  bool     `json:"owner"`
 	Limits Limits   `json:"limits"`
+	// Defaults is what a request from this caller gets when it leaves a
+	// size out (WORKSHOP_DEFAULTS_<NAME>); zero fields fall back to the
+	// Workshop-wide defaults.
+	Defaults Defaults `json:"defaults"`
+}
+
+// Defaults is a default worker size: used only for what a request leaves out.
+type Defaults struct {
+	Image    string  `json:"image,omitempty"`
+	CPUs     float64 `json:"cpus,omitempty"`
+	MemoryMB int64   `json:"memory_mb,omitempty"`
+	GPU      string  `json:"gpu,omitempty"` // "none" = no GPU even if Workshop's default has one
+	Minutes  int     `json:"minutes,omitempty"`
 }
 
 // maxFiles is how much a request may carry in files and files_b64.

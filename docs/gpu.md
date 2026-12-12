@@ -37,3 +37,21 @@ back after. Benchboard and ComfyUI stay on Argos for their GPU work.
 
 GPUs inside rootless Docker have not been tried on real hardware. The
 device files must be readable by the rootless user's mapped groups.
+
+## The GPU worker
+
+A request can name a GPU (`"gpu": "p4"`), say `"gpu": "none"`, or leave it out.
+Left out, Workshop picks:
+
+1. If the request looks like it needs a GPU (its image, command, setup or
+   packages mention cuda, rocm, nvidia-smi, torch.cuda, `-ngl`, vllm, ...), it
+   runs on the GPU worker: `WORKSHOP_GPU` with `WORKSHOP_GPU_CPUS`,
+   `WORKSHOP_GPU_MEMORY_MB` and `WORKSHOP_GPU_SHM_MB` for whatever the request
+   didn't size itself. The run's `gpu_reason` says why.
+2. Otherwise it runs on the CPU worker. If that job fails and its log shows a
+   GPU error, it is started once more on the GPU worker (`retried_as` on the
+   first run, `retry_of` on the second). Waiting on the first run waits for
+   the retry.
+
+Both only happen for callers whose limits list that GPU, and the sizes are
+cut down to the caller's limits. Turn the retry off with `WORKSHOP_GPU_RETRY=off`.

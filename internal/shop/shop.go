@@ -77,6 +77,15 @@ type Run struct {
 	LastUsed int64 `json:"last_used,omitempty"` // workspaces
 	Expires  int64 `json:"expires,omitempty"`
 
+	// GPU worker: AutoGPU says the request left the GPU to Workshop (so a
+	// failed CPU job may be tried again on the GPU worker), AutoSize that it
+	// named no CPUs or memory.
+	AutoGPU   bool   `json:"auto_gpu,omitempty"`
+	AutoSize  bool   `json:"auto_size,omitempty"`
+	GPUReason string `json:"gpu_reason,omitempty"`
+	RetryOf   string `json:"retry_of,omitempty"`
+	RetriedAs string `json:"retried_as,omitempty"`
+
 	Container string `json:"container,omitempty"`
 	JT        string `json:"jt,omitempty"` // one-off key for the runner; never shown
 }
@@ -217,9 +226,23 @@ func (s *Shop) get(id string) (*Run, bool) {
 // end moves a run to a final state once; later calls do nothing.
 func (s *Shop) end(id, state, msg string, exit *int) bool {
 	done := false
+	var retry *Run
+	var retryCaller Caller
+	retryWhy := ""
+	if state == Failed {
+		if r, ok := s.get(id); ok && r.Active() {
+			r.State = state
+			if c, why, ok := s.gpuRetryFor(*r); ok {
+				retry, retryCaller, retryWhy = r, c, why
+			}
+		}
+	}
 	s.mu.Lock()
 	if r := s.runs[id]; r != nil && r.Active() {
 		r.State, r.Finished, r.JT = state, unix(s.now()), ""
+		if retry != nil {
+			r.RetriedAs = retryPending
+		}
 		if msg != "" {
 			if state == Errored || state == TimedOut || state == Cancelled {
 				r.Error = msg
@@ -236,6 +259,9 @@ func (s *Shop) end(id, state, msg string, exit *int) bool {
 	s.mu.Unlock()
 	if done {
 		s.appendLog(id, fmt.Sprintf("== workshop: %s %s\n", state, msg))
+		if retry != nil {
+			s.retryOnGPU(*retry, retryCaller, retryWhy)
+		}
 		s.kick()
 	}
 	return done
@@ -430,13 +456,75 @@ func (s *Shop) defaults(sp Spec) Spec {
 
 // defaultsFor fills in defaults, kept within the caller's limits, so a
 // caller that asks for nothing gets what it may have.
+//
+// Order: what the request (or its named test) says, then the caller's own
+// worker size (WORKSHOP_DEFAULTS_<NAME>), then Workshop's. There are two
+// worker sizes: the CPU worker (WORKSHOP_CPUS, WORKSHOP_MEMORY_MB) and the
+// GPU worker (WORKSHOP_GPU, WORKSHOP_GPU_CPUS, ...). A request that names no
+// GPU gets the GPU worker when it looks like it needs one and its caller may
+// use that GPU; gpu "none" means the CPU worker, always.
 func (s *Shop) defaultsFor(c Caller, sp Spec) Spec {
+	sp, _ = s.sizeFor(c, sp)
+	return sp
+}
+
+// sizeFor is defaultsFor, and also says why Workshop picked the GPU
+// worker ("" when it didn't).
+func (s *Shop) sizeFor(c Caller, sp Spec) (Spec, string) {
+	d := c.Defaults
+	askedCPUs, askedMem := sp.CPUs != 0, sp.MemoryMB != 0
+	why := ""
+	if sp.Image == "" {
+		sp.Image = d.Image
+	}
+	if sp.Minutes == 0 {
+		sp.Minutes = d.Minutes
+	}
+	if sp.GPU == "auto" {
+		sp.GPU = ""
+	}
+	if sp.GPU == "" {
+		if kind := s.gpuWorker(c); kind != "" {
+			if why = needsGPU(sp); why != "" {
+				sp.GPU = kind
+			}
+		}
+	}
+	if sp.GPU == "none" {
+		sp.GPU = ""
+	}
+	if sp.GPU != "" {
+		if sp.CPUs == 0 {
+			sp.CPUs = s.cfg.GPUCPUs
+		}
+		if sp.MemoryMB == 0 {
+			sp.MemoryMB = s.cfg.GPUMemoryMB
+		}
+		if sp.ShmMB == 0 {
+			sp.ShmMB = s.cfg.GPUShmMB
+		}
+	} else {
+		if sp.CPUs == 0 {
+			sp.CPUs = d.CPUs
+		}
+		if sp.MemoryMB == 0 {
+			sp.MemoryMB = d.MemoryMB
+		}
+	}
+	if sp.CPUs == 0 {
+		sp.CPUs = s.cfg.DefaultCPUs
+	}
+	if sp.MemoryMB == 0 {
+		sp.MemoryMB = s.cfg.DefaultMemoryMB
+	}
 	if !c.Owner {
+		// A worker size never goes past the caller's limits; only a size
+		// the request named itself is refused for that.
 		l := c.Limits
-		if sp.CPUs == 0 && l.CPUs > 0 && s.cfg.DefaultCPUs > l.CPUs {
+		if !askedCPUs && l.CPUs > 0 && sp.CPUs > l.CPUs {
 			sp.CPUs = l.CPUs
 		}
-		if sp.MemoryMB == 0 && l.MemoryMB > 0 && s.cfg.DefaultMemoryMB > l.MemoryMB {
+		if !askedMem && l.MemoryMB > 0 && sp.MemoryMB > l.MemoryMB {
 			sp.MemoryMB = l.MemoryMB
 		}
 		if sp.Minutes == 0 && l.Minutes > 0 && s.cfg.DefaultMinutes > l.Minutes {
@@ -450,7 +538,22 @@ func (s *Shop) defaultsFor(c Caller, sp Spec) Spec {
 			sp.Network = &off
 		}
 	}
-	return s.defaults(sp)
+	return s.defaults(sp), why
+}
+
+// gpuWorker is the GPU kind this caller's GPU worker uses, or "".
+func (s *Shop) gpuWorker(c Caller) string {
+	kind := s.cfg.DefaultGPU
+	if c.Defaults.GPU != "" {
+		kind = c.Defaults.GPU
+	}
+	if kind == "" || kind == "none" || !s.cfg.gpuKinds()[kind] {
+		return ""
+	}
+	if !c.Owner && !has(c.Limits.GPUs, kind) {
+		return ""
+	}
+	return kind
 }
 
 func firstLine(s string, n int) string {
@@ -517,6 +620,10 @@ func (s *Shop) pickBackend(sp Spec, c Caller) (string, error) {
 
 // Submit checks a request, then queues it. The run starts in the background.
 func (s *Shop) Submit(ctx context.Context, c Caller, sp Spec) (Run, error) {
+	return s.submit(ctx, c, sp, "", "")
+}
+
+func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy string) (Run, error) {
 	if sp.Test != "" {
 		p, err := s.Preset(ctx, sp.Test)
 		if err != nil {
@@ -524,7 +631,12 @@ func (s *Shop) Submit(ctx context.Context, c Caller, sp Spec) (Run, error) {
 		}
 		sp = sp.merge(p)
 	}
-	sp = s.defaultsFor(c, sp)
+	autoGPU := sp.GPU == "" || sp.GPU == "auto"
+	autoSize := sp.CPUs == 0 && sp.MemoryMB == 0
+	sp, why := s.sizeFor(c, sp)
+	if gpuWhy == "" && why != "" {
+		gpuWhy = "GPU worker: " + why
+	}
 	if err := sp.check(c, s.cfg.gpuKinds(), s.cfg.MaxMinutes); err != nil {
 		return Run{}, err
 	}
@@ -536,7 +648,8 @@ func (s *Shop) Submit(ctx context.Context, c Caller, sp Spec) (Run, error) {
 		return Run{}, fmt.Errorf("asked for %v CPUs and %d MB, but Workshop's Docker has %v CPUs and %d MB in all", sp.CPUs, sp.MemoryMB, s.cfg.TotalCPUs, s.cfg.TotalMemoryMB)
 	}
 	now := s.now()
-	r := &Run{ID: newID(), Caller: c.Name, Kind: "job", Backend: backend, State: Queued, Spec: sp, Created: unix(now)}
+	r := &Run{ID: newID(), Caller: c.Name, Kind: "job", Backend: backend, State: Queued, Spec: sp, Created: unix(now),
+		AutoGPU: autoGPU, AutoSize: autoSize, RetryOf: retryOf, GPUReason: gpuWhy}
 	if sp.Keep {
 		r.Kind = "workspace"
 	}
@@ -592,6 +705,9 @@ func (s *Shop) Submit(ctx context.Context, c Caller, sp Spec) (Run, error) {
 	s.mu.Unlock()
 	s.appendLog(r.ID, fmt.Sprintf("== workshop: %s %s from %s on %s: %s, %g CPUs, %d MB%s\n", r.Kind, r.ID, c.Name, backend, sp.Image, sp.CPUs, sp.MemoryMB,
 		map[bool]string{true: ", GPU " + sp.GPU, false: ""}[sp.GPU != ""]))
+	if gpuWhy != "" {
+		s.appendLog(r.ID, "== workshop: "+gpuWhy+"\n")
+	}
 	if backend == "forge" {
 		s.goBG(func() { s.runForge(r.ID) })
 	} else {
@@ -636,8 +752,12 @@ func (s *Shop) Wait(ctx context.Context, id string, d time.Duration) Run {
 		if !ok {
 			return r
 		}
-		switch r.State {
-		case Queued, Starting, Waiting, Running:
+		switch {
+		case r.RetriedAs == retryPending:
+		case r.RetriedAs != "":
+			id = r.RetriedAs // the GPU retry gives the answer
+			continue
+		case r.State == Queued, r.State == Starting, r.State == Waiting, r.State == Running:
 		default:
 			return r
 		}

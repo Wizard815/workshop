@@ -50,7 +50,7 @@ const specProps = `
  "image": {"type": "string", "description": "Docker image, e.g. debian:bookworm-slim, python:3.12-slim"},
  "cpus": {"type": "number"}, "memory_mb": {"type": "integer"},
  "shm_mb": {"type": "integer", "description": "/dev/shm size; Chromium and PyTorch want 1024+"},
- "gpu": {"type": "string", "description": "a GPU kind from workshop_info, or leave out"},
+ "gpu": {"type": "string", "description": "a GPU kind from workshop_info; leave out to let Workshop pick (the GPU worker when the request looks like it needs one, or a retry on it after a GPU error); none = never a GPU"},
  "packages": {"type": "array", "items": {"type": "string"}, "description": "installed first with the image's package manager"},
  "setup": {"type": "string", "description": "sh run before the command (pip install, builds)"},
  "repo": {"type": "string", "description": "owner/name of a forge repo, unpacked in /work/repo"},

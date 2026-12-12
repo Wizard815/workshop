@@ -74,6 +74,11 @@ func ConfigFromEnv(env []string) (Config, error) {
 		DefaultMinutes:  int(num("WORKSHOP_MINUTES", 15)),
 		MaxMinutes:      int(num("WORKSHOP_MAX_MINUTES", 360)),
 		DefaultHours:    num("WORKSHOP_HOURS", 8),
+		DefaultGPU:      get("WORKSHOP_GPU", ""),
+		GPUCPUs:         num("WORKSHOP_GPU_CPUS", 4),
+		GPUMemoryMB:     int64(num("WORKSHOP_GPU_MEMORY_MB", 8192)),
+		GPUShmMB:        int64(num("WORKSHOP_GPU_SHM_MB", 2048)),
+		GPURetry:        get("WORKSHOP_GPU_RETRY", "on") != "off",
 		QueueWait:       dur("WORKSHOP_QUEUE_WAIT", 2*time.Hour),
 		IdlePause:       dur("WORKSHOP_IDLE_PAUSE", 10*time.Minute),
 		MaxInMB:         int64(num("WORKSHOP_MAX_IN_MB", 512)),
@@ -104,6 +109,9 @@ func ConfigFromEnv(env []string) (Config, error) {
 	}
 	if c.ReadToken != "" && len(c.ReadToken) < 24 {
 		errs = append(errs, "WORKSHOP_READ_TOKEN is shorter than 24 characters")
+	}
+	if g := c.DefaultGPU; g != "" && g != "none" && !c.gpuKinds()[g] {
+		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU=%s: no GPU of that kind can run here (WORKSHOP_GPUS plus WORKSHOP_LOCAL_GPUS or WORKSHOP_FORGE_RUNNERS)", g))
 	}
 	// Callers: WORKSHOP_KEY_<NAME>=<key>, WORKSHOP_LIMITS_<NAME>=cpus=2,...
 	var names []string
@@ -140,7 +148,17 @@ func ConfigFromEnv(env []string) (Config, error) {
 			errs = append(errs, fmt.Sprintf("WORKSHOP_LIMITS_%s: %v", n, err))
 			continue
 		}
-		c.Callers = append(c.Callers, Caller{Name: name, Hash: h, Limits: l})
+		d, err := ParseDefaults(vals["WORKSHOP_DEFAULTS_"+n])
+		if err == nil {
+			if why := d.fits(l, c.gpuKinds()); why != "" {
+				err = fmt.Errorf("%s", why)
+			}
+		}
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("WORKSHOP_DEFAULTS_%s: %v", n, err))
+			continue
+		}
+		c.Callers = append(c.Callers, Caller{Name: name, Hash: h, Limits: l, Defaults: d})
 	}
 	if c.Token == "" && !c.Open {
 		errs = append(errs, "set WORKSHOP_TOKEN (openssl rand -hex 24): it is your key and the dashboard login. WORKSHOP_OPEN=1 runs with no login, for a local demo only")

@@ -51,7 +51,7 @@ var jobArgs = []gateway.Arg{
 	{Name: "cpus", Title: "CPUs, e.g. 2"},
 	{Name: "memory_mb", Title: "memory in MB"},
 	{Name: "shm_mb", Title: "/dev/shm in MB (Chromium and PyTorch want 1024 or more)"},
-	{Name: "gpu", Title: "a GPU kind (GET /api/info lists them), or empty"},
+	{Name: "gpu", Title: "a GPU kind (GET /api/info lists them); empty = Workshop picks (GPU worker if it looks needed, or a retry after a GPU error); none = never"},
 	{Name: "packages", Title: "packages to install first, space-separated"},
 	{Name: "setup", Title: "sh run before the command"},
 	{Name: "repo", Title: "owner/name of a repo on the forge, unpacked in /work/repo"},

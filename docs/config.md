@@ -13,7 +13,10 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `WORKSHOP_DOCKER_HOST` | set in the image | Workshop's own Docker; empty = Forgejo only |
 | `WORKSHOP_TOTAL_CPUS`, `WORKSHOP_TOTAL_MEMORY_MB` | `4`, `8192` | room for all local runs together; more waits in a queue |
 | `WORKSHOP_BUSY_LOAD` | `0.8` | load per core above which local runs wait; `0` = off |
-| `WORKSHOP_IMAGE`, `WORKSHOP_CPUS`, `WORKSHOP_MEMORY_MB`, `WORKSHOP_MINUTES`, `WORKSHOP_HOURS` | `debian:bookworm-slim`, 1, 1024, 15, 8 | defaults (kept within a caller's limits) |
+| `WORKSHOP_IMAGE`, `WORKSHOP_CPUS`, `WORKSHOP_MEMORY_MB`, `WORKSHOP_MINUTES`, `WORKSHOP_HOURS` | `debian:bookworm-slim`, 1, 1024, 15, 8 | the CPU worker: defaults for what a request leaves out (kept within a caller's limits) |
+| `WORKSHOP_GPU`, `WORKSHOP_GPU_CPUS`, `WORKSHOP_GPU_MEMORY_MB`, `WORKSHOP_GPU_SHM_MB` | none, 4, 8192, 2048 | the GPU worker: what a request gets when it names no GPU but looks like it needs one (cuda, rocm, torch.cuda, `-ngl`, ...). Only for callers whose limits list that GPU |
+| `WORKSHOP_GPU_RETRY` | `on` | a job that named no GPU, ran on the CPU worker and failed with a GPU error ("No CUDA GPUs are available", `hipErrorNoDevice`, ...) is started once more on the GPU worker; waiting on the first run gives the retry's answer (`retried_as`, `retry_of`) |
+| `WORKSHOP_DEFAULTS_<NAME>` | | a caller's own worker size: `cpus=0.5,memory_mb=512,image=...,minutes=5,gpu=p4\|none`. Must fit its limits |
 | `WORKSHOP_MAX_MINUTES` | `360` | longest job for anyone |
 | `WORKSHOP_IDLE_PAUSE` | `10m` | a quiet workspace is paused after this |
 | `WORKSHOP_QUEUE_WAIT` | `2h` | how long a Forgejo job may wait for a runner |

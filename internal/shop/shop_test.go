@@ -602,3 +602,115 @@ func TestShop_ImageGlobs(t *testing.T) {
 		}
 	}
 }
+
+func gpuTestShop(t *testing.T) (*Shop, Config) {
+	cfg := testConfig(t, newFakeForge(t))
+	cfg.DefaultGPU, cfg.GPUCPUs, cfg.GPUMemoryMB, cfg.GPUShmMB, cfg.GPURetry = "mi50", 2, 2048, 1024, true
+	cfg.Callers[0].Defaults = Defaults{CPUs: 0.5, MemoryMB: 768, Image: "alpine:3.20"}
+	cfg.Callers = append(cfg.Callers, Caller{Name: "bench", Limits: lim(t, "cpus=1,memory_mb=4096,gpus=mi50,runs=3")})
+	return newShop(t, cfg, nil), cfg
+}
+
+func TestShop_DefaultWorkerSize(t *testing.T) {
+	s, cfg := gpuTestShop(t)
+	owner := Caller{Name: "owner", Owner: true}
+
+	// Asks for nothing: the CPU worker.
+	got := s.defaultsFor(owner, Spec{Command: "make test"})
+	if got.CPUs != 1 || got.MemoryMB != 512 || got.GPU != "" || got.Image != "debian:bookworm-slim" {
+		t.Fatalf("cpu worker: %+v", got)
+	}
+	// Looks like it needs a GPU: the GPU worker and its size.
+	got, why := s.sizeFor(owner, Spec{Command: "python -c 'import torch; print(torch.cuda.is_available())'"})
+	if got.GPU != "mi50" || got.CPUs != 2 || got.MemoryMB != 2048 || got.ShmMB != 1024 || why == "" {
+		t.Fatalf("gpu worker: %+v %q", got, why)
+	}
+	// "none" keeps it on the CPU worker; sizes the request names win.
+	got = s.defaultsFor(owner, Spec{Command: "nvidia-smi", GPU: "none", CPUs: 3})
+	if got.GPU != "" || got.CPUs != 3 {
+		t.Fatalf("opt-out: %+v", got)
+	}
+	// titan's own worker size wins; it may not use the GPU, so it never gets one.
+	got = s.defaultsFor(cfg.Callers[0], Spec{Command: "rocm-smi"})
+	if got.CPUs != 0.5 || got.MemoryMB != 768 || got.Image != "alpine:3.20" || got.GPU != "" {
+		t.Fatalf("titan: %+v", got)
+	}
+	// bench may use mi50: it gets the GPU worker, cut down to its own limits.
+	got = s.defaultsFor(cfg.Callers[2], Spec{Command: "llama-bench -ngl 99"})
+	if got.GPU != "mi50" || got.CPUs != 1 || got.MemoryMB != 2048 {
+		t.Fatalf("bench: %+v", got)
+	}
+	for _, cmd := range []string{"echo hipster", "cudahy", "pip install requests"} {
+		if why := needsGPU(Spec{Command: cmd}); why != "" {
+			t.Errorf("%q: guessed a GPU (%s)", cmd, why)
+		}
+	}
+
+	// A caller's defaults must fit inside its limits.
+	_, err := ConfigFromEnv([]string{
+		"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=unix:///run/x.sock",
+		"WORKSHOP_KEY_TITAN=" + titanKey, "WORKSHOP_LIMITS_TITAN=cpus=1,memory_mb=1024",
+		"WORKSHOP_DEFAULTS_TITAN=cpus=2",
+	})
+	if err == nil || !strings.Contains(err.Error(), "WORKSHOP_DEFAULTS_TITAN") {
+		t.Fatalf("want a defaults error, got %v", err)
+	}
+	c, err := ConfigFromEnv([]string{
+		"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=unix:///run/x.sock",
+		"WORKSHOP_GPUS=p4=nvidia", "WORKSHOP_LOCAL_GPUS=p4", "WORKSHOP_GPU=p4", "WORKSHOP_GPU_CPUS=6",
+		"WORKSHOP_KEY_TITAN=" + titanKey, "WORKSHOP_LIMITS_TITAN=cpus=2,memory_mb=2048,gpus=p4",
+		"WORKSHOP_DEFAULTS_TITAN=cpus=2,memory_mb=2048,gpu=none",
+	})
+	if err != nil || c.DefaultGPU != "p4" || c.GPUCPUs != 6 || !c.GPURetry || c.Callers[0].Defaults.GPU != "none" {
+		t.Fatalf("parse: %v %+v", err, c)
+	}
+	if _, err := ConfigFromEnv([]string{"WORKSHOP_TOKEN=" + ownerKey, "WORKSHOP_DOCKER_HOST=unix:///x", "WORKSHOP_GPU=mi50"}); err == nil {
+		t.Fatal("an unknown WORKSHOP_GPU was accepted")
+	}
+}
+
+func TestRunner_GPURetryAfterGPUError(t *testing.T) {
+	s, cfg := gpuTestShop(t)
+	one := 1
+	fail := func(c Caller, sp Spec, log string) Run {
+		t.Helper()
+		r, err := s.Submit(context.Background(), c, sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.appendLog(r.ID, log)
+		s.end(r.ID, Failed, "exit 1", &one)
+		got, _ := s.Get(r.ID)
+		return got
+	}
+	bench := cfg.Callers[2]
+	r := fail(bench, Spec{Command: "python train.py", Image: "python:3.12"}, "RuntimeError: No CUDA GPUs are available\n")
+	if r.RetriedAs == "" || r.RetriedAs == retryPending {
+		t.Fatalf("no retry: %+v", r)
+	}
+	n, _ := s.Get(r.RetriedAs)
+	if n.RetryOf != r.ID || n.Spec.GPU != "mi50" || n.Spec.CPUs != 1 || n.Spec.MemoryMB != 2048 || n.Caller != "bench" {
+		t.Fatalf("retry: %+v", n)
+	}
+	// Waiting on the first run gives the retry's answer.
+	if w := s.Wait(context.Background(), r.ID, 50*time.Millisecond); w.ID != n.ID {
+		t.Fatalf("wait gave %s, want %s", w.ID, n.ID)
+	}
+	// A retry that fails again isn't tried a third time.
+	s.appendLog(n.ID, "no CUDA-capable device is detected\n")
+	s.end(n.ID, Failed, "exit 1", &one)
+	if n, _ = s.Get(n.ID); n.RetriedAs != "" {
+		t.Fatalf("retried twice: %+v", n)
+	}
+	// Not for: an ordinary failure, gpu "none", or a caller without the GPU.
+	if r := fail(bench, Spec{Command: "false"}, "assert 1 == 2\n"); r.RetriedAs != "" {
+		t.Fatal("retried an ordinary failure")
+	}
+	if r := fail(bench, Spec{Command: "python x.py", GPU: "none"}, "No CUDA GPUs are available\n"); r.RetriedAs != "" {
+		t.Fatal("retried a gpu none run")
+	}
+	nogpu := Caller{Name: "faith", Limits: lim(t, "cpus=1,memory_mb=1024,runs=3,network=on")}
+	if r := fail(nogpu, Spec{Command: "python x.py", Image: "alpine:3.20"}, "No CUDA GPUs are available\n"); r.RetriedAs != "" {
+		t.Fatal("retried for a caller with no GPU")
+	}
+}

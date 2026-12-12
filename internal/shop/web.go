@@ -378,8 +378,14 @@ func (s *Shop) Info(c Caller) map[string]any {
 	for k := range s.cfg.gpuKinds() {
 		gpus = append(gpus, map[string]any{"name": k, "local": s.cfg.LocalGPUs[k], "forge": s.cfg.ForgeRunners[k]})
 	}
+	cpu := s.defaultsFor(c, Spec{Command: "true", GPU: "none"})
+	workers := map[string]any{"cpu": map[string]any{"cpus": cpu.CPUs, "memory_mb": cpu.MemoryMB, "image": cpu.Image, "minutes": cpu.Minutes}}
+	if kind := s.gpuWorker(c); kind != "" {
+		g := s.defaultsFor(c, Spec{Command: "true", GPU: kind})
+		workers["gpu"] = map[string]any{"gpu": kind, "cpus": g.CPUs, "memory_mb": g.MemoryMB, "shm_mb": g.ShmMB, "retry": s.cfg.GPURetry}
+	}
 	return map[string]any{
-		"app": "workshop", "caller": c.Name, "local": s.dk != nil, "forge": s.cfg.forgeOn(), "tests_repo": s.cfg.TestsRepo,
+		"app": "workshop", "caller": c.Name, "workers": workers, "local": s.dk != nil, "forge": s.cfg.forgeOn(), "tests_repo": s.cfg.TestsRepo,
 		"gpus": gpus, "budget": s.Budget(), "default_image": s.cfg.DefaultImage, "max_minutes": s.cfg.MaxMinutes,
 		"mcp_url": strings.TrimRight(s.cfg.PublicURL, "/") + "/mcp", "gateway": "run-gateway/1",
 	}

@@ -45,11 +45,18 @@ type Config struct {
 	DefaultMinutes  int
 	MaxMinutes      int
 	DefaultHours    float64
-	QueueWait       time.Duration // how long a forge job may wait for a runner
-	IdlePause       time.Duration // a quiet workspace is paused after this
-	MaxInMB         int64         // repo + files sent into a run
-	MaxOutMB        int64         // /work/out brought back
-	KeepRuns        int           // finished runs kept on disk
+	// The GPU worker: what a request gets when it looks like it needs a GPU,
+	// or when a CPU job failed with a GPU error and is tried again.
+	DefaultGPU  string // GPU kind ("" = no GPU worker)
+	GPUCPUs     float64
+	GPUMemoryMB int64
+	GPUShmMB    int64
+	GPURetry    bool          // try a failed CPU job again on the GPU worker
+	QueueWait   time.Duration // how long a forge job may wait for a runner
+	IdlePause   time.Duration // a quiet workspace is paused after this
+	MaxInMB     int64         // repo + files sent into a run
+	MaxOutMB    int64         // /work/out brought back
+	KeepRuns    int           // finished runs kept on disk
 }
 
 // ParseLimits reads "cpus=2,memory_mb=4096,gpus=mi50|p4,runs=2,minutes=30,
@@ -112,6 +119,60 @@ func ParseLimits(s string) (Limits, error) {
 		l.Hours = 8
 	}
 	return l, nil
+}
+
+// ParseDefaults reads "cpus=2,memory_mb=4096,gpu=p4,minutes=10,image=python:3.12".
+func ParseDefaults(s string) (Defaults, error) {
+	var d Defaults
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			return d, fmt.Errorf("%q: write key=value", part)
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		var err error
+		switch k {
+		case "cpus":
+			d.CPUs, err = strconv.ParseFloat(v, 64)
+		case "memory_mb":
+			d.MemoryMB, err = strconv.ParseInt(v, 10, 64)
+		case "gpu", "gpus":
+			d.GPU = v
+		case "minutes":
+			d.Minutes, err = strconv.Atoi(v)
+		case "image":
+			d.Image = v
+		default:
+			return d, fmt.Errorf("%q: unknown default (cpus, memory_mb, gpu, minutes, image)", k)
+		}
+		if err != nil {
+			return d, fmt.Errorf("%s=%s: %v", k, v, err)
+		}
+	}
+	return d, nil
+}
+
+// fits says why a caller's defaults go past its own limits, or "".
+func (d Defaults) fits(l Limits, gpus map[string]bool) string {
+	switch {
+	case d.CPUs > 0 && l.CPUs > 0 && d.CPUs > l.CPUs:
+		return fmt.Sprintf("cpus=%g is more than its limit of %g", d.CPUs, l.CPUs)
+	case d.MemoryMB > 0 && l.MemoryMB > 0 && d.MemoryMB > l.MemoryMB:
+		return fmt.Sprintf("memory_mb=%d is more than its limit of %d", d.MemoryMB, l.MemoryMB)
+	case d.Minutes > 0 && l.Minutes > 0 && d.Minutes > l.Minutes:
+		return fmt.Sprintf("minutes=%d is more than its limit of %d", d.Minutes, l.Minutes)
+	case d.GPU != "" && d.GPU != "none" && !gpus[d.GPU]:
+		return fmt.Sprintf("gpu=%s is not in WORKSHOP_GPUS", d.GPU)
+	case d.GPU != "" && d.GPU != "none" && !has(l.GPUs, d.GPU):
+		return fmt.Sprintf("gpu=%s is not in its limits (gpus=...)", d.GPU)
+	case d.Image != "" && !globAny(l.Images, d.Image):
+		return fmt.Sprintf("image=%s is not one of its images", d.Image)
+	}
+	return ""
 }
 
 // ParseGPUs reads "mi50=/dev/kfd+/dev/dri+seccomp+gid:44+gid:109,p4=nvidia".
