@@ -51,7 +51,14 @@ fi
 real=/run/docker-real/docker.sock
 guarded=${WORKSHOP_DOCKER_HOST#unix://}
 # "dockerd" first: otherwise the dind script also adds tcp://0.0.0.0:2375 (no TLS)
-dind dockerd --host="unix://$real" --group=guard --userns-remap=default $parent &
+# DNS for runs and builds: Docker drops the 127.0.0.11 resolver this container
+# has and falls back to 8.8.8.8, which a LAN that forces its own DNS refuses.
+# WORKSHOP_DNS (comma list) sets it; else the host's servers Docker names in
+# resolv.conf ("ExtServers: [host(192.168.20.1)]").
+dns=${WORKSHOP_DNS:-$(sed -n 's/.*ExtServers: \[\(.*\)\].*/\1/p' /etc/resolv.conf | tr ' ' '\n' | sed -n 's/^host(\(.*\))$/\1/p' | paste -sd, -)}
+dnsflags=
+for d in $(echo "$dns" | tr ',' ' '); do dnsflags="$dnsflags --dns=$d"; done
+dind dockerd --host="unix://$real" --group=guard --userns-remap=default $parent $dnsflags &
 docker_pid=$!
 trap 'kill -TERM "$docker_pid" ${guard_pid:+"$guard_pid"} ${app_pid:+"$app_pid"} 2>/dev/null' TERM INT
 i=0
