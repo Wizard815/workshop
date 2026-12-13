@@ -17,6 +17,7 @@ fi
 
 cg=/sys/fs/cgroup
 parent=
+docker_cg=
 if [ -f "$cg/cgroup.controllers" ]; then
   # 0-3,8-11 -> one CPU per line
   cpus=$(tr ',' '\n' < "$cg/cpuset.cpus.effective" | awk -F- 'NF{e=($2=="")?$1:$2; for(i=$1;i<=e;i++)print i}')
@@ -42,6 +43,13 @@ if [ -f "$cg/cgroup.controllers" ]; then
   [ -f "$cg/jobs/memory.swap.max" ] && echo 0 > "$cg/jobs/memory.swap.max"
   echo "$ctl" > "$cg/jobs/cgroup.subtree_control"
   parent=--cgroup-parent=/jobs
+  # dockerd checks a run's --cpus against the CPUs it can run on itself, so on
+  # the app's one CPU it refused any run over 1 CPU. It gets its own group
+  # with all of them (it does little work); runs still land in /jobs.
+  mkdir -p "$cg/dockerd"
+  all_cpus=$(echo "$cpus" | paste -sd, -)
+  echo "$all_cpus" > "$cg/dockerd/cpuset.cpus"
+  docker_cg="$cg/dockerd/cgroup.procs"
   echo "workshop: app and Docker on CPU $self_cpus; runs on CPUs $job_cpus ($(echo "$job_cpus" | tr ',' '\n' | wc -l)), ${WORKSHOP_TOTAL_MEMORY_MB:-no} MB" >&2
 else
   echo "workshop: no cgroup v2 here, so runs' CPU and memory are not enforced" >&2
@@ -58,7 +66,8 @@ guarded=${WORKSHOP_DOCKER_HOST#unix://}
 dns=${WORKSHOP_DNS:-$(sed -n 's/.*ExtServers: \[\(.*\)\].*/\1/p' /etc/resolv.conf | tr ' ' '\n' | sed -n 's/^host(\(.*\))$/\1/p' | paste -sd, -)}
 dnsflags=
 for d in $(echo "$dns" | tr ',' ' '); do dnsflags="$dnsflags --dns=$d"; done
-dind dockerd --host="unix://$real" --group=guard --userns-remap=default $parent $dnsflags &
+sh -c '[ -n "$1" ] && echo $$ > "$1"; shift; exec "$@"' sh "${docker_cg:-}" \
+  dind dockerd --host="unix://$real" --group=guard --userns-remap=default $parent $dnsflags &
 docker_pid=$!
 trap 'kill -TERM "$docker_pid" ${guard_pid:+"$guard_pid"} ${app_pid:+"$app_pid"} 2>/dev/null' TERM INT
 i=0
