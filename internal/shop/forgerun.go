@@ -37,10 +37,7 @@ func (s *Shop) runForge(id string) {
 		s.end(id, Errored, err.Error(), nil)
 		return
 	}
-	label := s.cfg.ForgeRunners["cpu"]
-	if r.Spec.GPU != "" {
-		label = s.cfg.ForgeRunners[r.Spec.GPU]
-	}
+	label := s.cfg.runnerFor(placeNode(r.Node), r.Spec.GPU)
 	jt := newKey()
 	s.set(id, func(x *Run) { x.JT = jt; x.Runner = label; x.Started = unix(s.now()) })
 	r.JT = jt

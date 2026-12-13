@@ -9,7 +9,7 @@ Same fields everywhere (`POST /api/runs`, MCP `run_job`, gateway `job`'s `spec`)
 
 ```json
 {"test": "smoke", "title": "…", "image": "debian:bookworm-slim", "cpus": 2, "memory_mb": 2048,
- "shm_mb": 1024, "gpu": "", "packages": ["curl"], "setup": "pip install -r req.txt",
+ "shm_mb": 1024, "gpu": "", "gpu_order": [], "vram_mb": 0, "cpu_order": [], "packages": ["curl"], "setup": "pip install -r req.txt",
  "command": "make test", "env": {"MODE": "fast"}, "repo": "wizard/app", "ref": "main", "dir": "",
  "files": {"in.txt": "text"}, "files_b64": {"pic.heic": "…"}, "minutes": 15, "network": false (the default; true turns it on),
  "backend": "auto", "keep": false, "hours": 8, "session": "", "wait": 120,
@@ -47,6 +47,15 @@ Leave out `cpus`, `memory_mb` or `gpu` and Workshop picks a worker size: the
 CPU worker, or the GPU worker when the request looks like it needs a GPU, and
 once more on the GPU worker if a CPU job fails with a GPU error (see
 [gpu.md](gpu.md)). `"gpu": "none"` keeps it on the CPU worker.
+
+`"gpu": "auto"` takes the first free GPU in `gpu_order` (else
+`WORKSHOP_GPU_ORDER`) that has `vram_mb` free (else `WORKSHOP_GPU_NEED_MB`),
+or the CPU when none is free. `"gpu": "codebox/mi50"` names a GPU on another
+node. `cpu_order` (or `cpu_node`) says which nodes a CPU run may go to.
+Unknown kinds or nodes are refused. The run says what was chosen:
+`run.spec.gpu` (the kind, empty for the CPU), `run.node` (`local` or a node
+name) and `run.gpu_reason` (why). Listings and the history carry `gpu`,
+`node` and `gpu_reason` too.
 `GET /api/info` shows your `workers`.
 
 ## /api
@@ -69,6 +78,7 @@ once more on the GPU worker if a CPU job fails with a GPU error (see
 | `GET /api/history?q=&log=&state=&kind=&gpu=&caller=&since=&until=&limit=&before=` | the history database: every run ever, newest first, kept after its folder is cleaned up. `log` searches the kept end of logs (not for the read key). Page with `before=<next_before>` |
 | `GET /api/history/{id}` | one run from the history, with the end of its log (not for the read key) |
 | `GET /api/stats?since=&caller=` | per caller: runs, states, GPU runs, GPU retries, CPU-minutes, average time |
+| `GET /api/gpus` | each GPU place: `place`, `node`, `kind`, `where` (`local`, `forge:<label>`, or empty with `reach` saying why), `probe`, `reading` (`util`, `vram_used_mib`, `vram_total_mib`, `temp_c`, `age_s`, `busy`), `error`, `free`, `why`, `workshop_runs`, `yours`; plus `order`, `cpu_order` and the free rules. Reads the GPUs now (up to 2 s). The read key may call it |
 | `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered (the owner also gets every caller's limits and default sizes), your limits |
 
 A local run has `cores_now` and `memory_mb_now` (read every 3 s while it
@@ -80,7 +90,7 @@ A run has `summary` (one plain line, no hosts or paths) and `link`
 ## /mcp
 
 Streamable HTTP, JSON answers. Tools: `run_job`, `get_run`, `read_log`,
-`list_runs`, `search_history`, `schedule_job`, `list_schedules`, `change_schedule`, `cancel_run`, `list_tests`, `workshop_info`, `start_workspace`,
+`list_runs`, `search_history`, `list_gpus`, `schedule_job`, `list_schedules`, `change_schedule`, `cancel_run`, `list_tests`, `workshop_info`, `start_workspace`,
 `workspace_exec`, `workspace_write_file`, `workspace_read_file`. The read key
 can't use MCP.
 

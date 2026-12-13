@@ -66,17 +66,21 @@ func (s *Shop) gpuRetryFor(r Run) (Caller, string, bool) {
 		return Caller{}, "", false
 	}
 	c, ok := s.callerNamed(r.Caller)
-	if !ok || s.gpuWorker(c) == "" {
+	if !ok || (s.gpuWorker(c) == "" && !r.GPUPicked) {
 		return Caller{}, "", false
 	}
 	why := gpuError(s.Tail(r.ID, 120))
 	return c, why, why != ""
 }
 
-// retryOnGPU starts the failed run again on the GPU worker.
+// retryOnGPU starts the failed run again on the GPU worker, or on the
+// first free GPU when the worker (or the run) is auto. None free: no retry.
 func (s *Shop) retryOnGPU(old Run, c Caller, why string) {
 	sp := old.Spec
 	sp.GPU = s.gpuWorker(c)
+	if old.GPUPicked || sp.GPU == "" {
+		sp.GPU = "auto"
+	}
 	sp.Test = ""
 	if old.AutoSize {
 		sp.CPUs, sp.MemoryMB, sp.ShmMB = 0, 0, 0
@@ -86,7 +90,7 @@ func (s *Shop) retryOnGPU(old Run, c Caller, why string) {
 	if o := s.runs[old.ID]; o != nil {
 		if err != nil {
 			o.RetriedAs = ""
-			o.Note = strings.TrimSpace(o.Note + " GPU retry refused: " + err.Error())
+			o.Note = strings.TrimSpace(o.Note + " no GPU retry: " + err.Error())
 		} else {
 			o.RetriedAs = nr.ID
 		}
@@ -94,8 +98,8 @@ func (s *Shop) retryOnGPU(old Run, c Caller, why string) {
 	}
 	s.mu.Unlock()
 	if err != nil {
-		s.appendLog(old.ID, "== workshop: GPU retry refused: "+err.Error()+"\n")
+		s.appendLog(old.ID, "== workshop: no GPU retry: "+err.Error()+"\n")
 	} else {
-		s.appendLog(old.ID, fmt.Sprintf("== workshop: this looks like it needed a GPU (%s); trying again on the %s worker as %s\n", why, sp.GPU, nr.ID))
+		s.appendLog(old.ID, fmt.Sprintf("== workshop: this looks like it needed a GPU (%s); trying again on %s as %s\n", why, placeName(nr.Node, nr.Spec.GPU), nr.ID))
 	}
 }

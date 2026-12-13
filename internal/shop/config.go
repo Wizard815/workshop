@@ -2,6 +2,7 @@ package shop
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -34,12 +35,24 @@ type Config struct {
 	GPUs          map[string]GPU  // how each GPU kind is passed in (both backends)
 	LocalGPUs     map[string]bool // kinds Workshop's own Docker has
 
+	// The GPU picker (gpu "auto"): places in order, how each is read, and
+	// what counts as free. A place is "kind" (this machine) or "node/kind".
+	GPUOrder        []string            // WORKSHOP_GPU_ORDER
+	CPUOrder        []string            // WORKSHOP_CPU_ORDER: nodes, "local" = this machine
+	GPUProbes       map[string]GPUProbe // WORKSHOP_GPU_PROBE, by place
+	GPUStatusURL    string              // the JSON status service for status:<id> probes
+	GPUFreeUtil     float64             // free = util at or below this (percent)
+	GPUNeedMB       int64               // VRAM a run needs free when it doesn't say (vram_mb)
+	GPUStatusMaxMiB int64               // status probes have no totals: free = this much in use or less
+	GPUMaxTemp      float64             // free = cooler than this (C); 0 = no check
+	GPUSlots        int                 // Workshop's own live runs per place
+
 	ForgeURL     string
 	ForgeToken   string
 	TestsRepo    string // owner/name: presets in tests/, and the workflow
 	TestsRef     string
 	Workflow     string            // file name in .forgejo/workflows of TestsRepo
-	ForgeRunners map[string]string // "cpu" or a GPU kind -> runs-on label
+	ForgeRunners map[string]string // "cpu", a GPU kind, "node/cpu" or "node/kind" -> runs-on label
 
 	DefaultImage    string
 	DefaultCPUs     float64
@@ -173,6 +186,10 @@ func (d Defaults) fits(l Limits, gpus map[string]bool) string {
 		return fmt.Sprintf("memory_mb=%d is more than its limit of %d", d.MemoryMB, l.MemoryMB)
 	case d.Minutes > 0 && l.Minutes > 0 && d.Minutes > l.Minutes:
 		return fmt.Sprintf("minutes=%d is more than its limit of %d", d.Minutes, l.Minutes)
+	case d.GPU == "auto":
+		if len(l.GPUs) == 0 {
+			return "gpu=auto, but its limits give it no GPU (gpus=...)"
+		}
 	case d.GPU != "" && d.GPU != "none" && !gpus[d.GPU]:
 		return fmt.Sprintf("gpu=%s is not in WORKSHOP_GPUS", d.GPU)
 	case d.GPU != "" && d.GPU != "none" && !has(l.GPUs, d.GPU):
@@ -221,6 +238,161 @@ func ParseGPUs(s string) (map[string]GPU, error) {
 	return out, nil
 }
 
+// GPUProbe is how the picker reads one place: sysfs (an AMD card's PCI
+// address, this machine only) or status (an id in a JSON status service).
+type GPUProbe struct {
+	Type string `json:"type"`          // sysfs, status
+	Ref  string `json:"ref"`           // PCI address, or the GPU's id in the status JSON
+	URL  string `json:"url,omitempty"` // status: its own URL ("" = WORKSHOP_GPU_STATUS_URL)
+}
+
+func (p GPUProbe) String() string {
+	if p.URL != "" {
+		return p.Type + ":" + p.URL + "#" + p.Ref
+	}
+	return p.Type + ":" + p.Ref
+}
+
+var rePCI = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+
+// ParseGPUProbes reads "mi50=sysfs:0000:b1:00.0,p4=status:nvidia,
+// codebox/mi50=status:http://host:8071/gpu.json#amd0".
+func ParseGPUProbes(s string, gpus map[string]GPU) (map[string]GPUProbe, error) {
+	out := map[string]GPUProbe{}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, v, ok := strings.Cut(part, "=")
+		name, v = strings.TrimSpace(name), strings.TrimSpace(v)
+		if !ok {
+			return nil, fmt.Errorf("%q: write place=sysfs:<pci address> or place=status:<id>", part)
+		}
+		node, kind, err := parsePlace(name, gpus)
+		if err != nil {
+			return nil, err
+		}
+		typ, ref, _ := strings.Cut(v, ":")
+		var p GPUProbe
+		switch typ {
+		case "sysfs":
+			if node != localNode {
+				return nil, fmt.Errorf("%s: sysfs reads this machine only; use status:<url>#<id> for another node", name)
+			}
+			if !rePCI.MatchString(ref) {
+				return nil, fmt.Errorf("%s: %q is not a PCI address like 0000:b1:00.0", name, ref)
+			}
+			p = GPUProbe{Type: "sysfs", Ref: ref}
+		case "status":
+			p = GPUProbe{Type: "status", Ref: ref}
+			if u, id, ok := strings.Cut(ref, "#"); ok {
+				p.URL, p.Ref = u, id
+				if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+					return nil, fmt.Errorf("%s: %q is not an http(s) URL", name, u)
+				}
+			}
+			if p.Ref == "" {
+				return nil, fmt.Errorf("%s: say which GPU in the status: status:<id>", name)
+			}
+		default:
+			return nil, fmt.Errorf("%s: %q: a probe is sysfs:<pci address> or status:<id>", name, v)
+		}
+		out[placeName(node, kind)] = p
+	}
+	return out, nil
+}
+
+// localNode is this machine: Workshop's own Docker, and runner labels with
+// no node in front.
+const localNode = "local"
+
+// splitPlace reads "kind" or "node/kind".
+func splitPlace(s string) (node, kind string) {
+	if n, k, ok := strings.Cut(s, "/"); ok {
+		if n == "" {
+			n = localNode
+		}
+		return n, k
+	}
+	return localNode, s
+}
+
+// placeName writes a place back: "kind" on this machine, else "node/kind".
+func placeName(node, kind string) string {
+	if node == "" || node == localNode {
+		return kind
+	}
+	return node + "/" + kind
+}
+
+// parsePlace reads a GPU place and checks the kind is in WORKSHOP_GPUS.
+func parsePlace(s string, gpus map[string]GPU) (string, string, error) {
+	node, kind := splitPlace(strings.TrimSpace(s))
+	if !reName.MatchString(node) {
+		return "", "", fmt.Errorf("%q: a node name is lower-case letters, digits, - and _", s)
+	}
+	if _, ok := gpus[kind]; !ok {
+		return "", "", fmt.Errorf("%q: %s is not a GPU kind in WORKSHOP_GPUS (%s)", s, kind, known(kindSet(gpus)))
+	}
+	return node, kind, nil
+}
+
+func kindSet(gpus map[string]GPU) map[string]bool {
+	m := map[string]bool{}
+	for k := range gpus {
+		m[k] = true
+	}
+	return m
+}
+
+// gpuNames are the kinds in "mi50=...,p4=..." in the order written.
+func gpuNames(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if n, _, ok := strings.Cut(part, "="); ok && strings.TrimSpace(n) != "" {
+			out = append(out, strings.TrimSpace(n))
+		}
+	}
+	return out
+}
+
+// splitList reads "a,b c|d" into its parts.
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '|' })
+}
+
+// runnerFor is the runs-on label for kind ("" = CPU) on node, or "".
+func (c Config) runnerFor(node, kind string) string {
+	if kind == "" {
+		kind = "cpu"
+	}
+	return c.ForgeRunners[placeName(node, kind)]
+}
+
+// nodes is every node the settings name, this machine first.
+func (c Config) nodes() map[string]bool {
+	m := map[string]bool{localNode: true}
+	add := func(place string) {
+		if n, _ := splitPlace(place); n != "" {
+			m[n] = true
+		}
+	}
+	for k := range c.ForgeRunners {
+		add(k)
+	}
+	for k := range c.GPUProbes {
+		add(k)
+	}
+	for _, k := range c.GPUOrder {
+		add(k)
+	}
+	for _, n := range c.CPUOrder {
+		add(n + "/cpu")
+	}
+	return m
+}
+
 // ParseMap reads "a=b,c=d".
 func ParseMap(s string) map[string]string {
 	out := map[string]string{}
@@ -232,12 +404,19 @@ func ParseMap(s string) map[string]string {
 	return out
 }
 
-// gpuKinds is every GPU kind known on either backend.
+// gpuKinds is every GPU kind known on either backend, on any node.
 func (c Config) gpuKinds() map[string]bool {
 	m := map[string]bool{}
 	for k := range c.GPUs {
 		if c.LocalGPUs[k] || c.ForgeRunners[k] != "" {
 			m[k] = true
+		}
+	}
+	for p := range c.ForgeRunners {
+		if _, k := splitPlace(p); k != "cpu" {
+			if _, ok := c.GPUs[k]; ok {
+				m[k] = true
+			}
 		}
 	}
 	return m

@@ -91,10 +91,13 @@ type Run struct {
 
 	// GPU worker: AutoGPU says the request left the GPU to Workshop (so a
 	// failed CPU job may be tried again on the GPU worker), AutoSize that it
-	// named no CPUs or memory.
+	// named no CPUs or memory. GPUPicked: the picker chose (gpu "auto", or
+	// the auto GPU worker), GPUReason says why, Node is where it went.
 	AutoGPU   bool   `json:"auto_gpu,omitempty"`
 	AutoSize  bool   `json:"auto_size,omitempty"`
+	GPUPicked bool   `json:"gpu_picked,omitempty"`
 	GPUReason string `json:"gpu_reason,omitempty"`
+	Node      string `json:"node,omitempty"` // local (this machine) or another node
 	RetryOf   string `json:"retry_of,omitempty"`
 	RetriedAs string `json:"retried_as,omitempty"`
 
@@ -161,6 +164,13 @@ type Shop struct {
 
 	db      *store.Store // run history (history.db)
 	closeDB sync.Once
+
+	// The GPU picker: probe reads a place (tests swap it), nodes reaches
+	// other machines (a stub until the node system), pickMu keeps two
+	// picks from taking the same slot.
+	probe  probeFunc
+	nodes  Nodes
+	pickMu sync.Mutex
 }
 
 // Close stops following Forgejo runs and waits for background work. Live
@@ -193,6 +203,7 @@ func New(cfg Config, dk *docker.Client, fj *forge.Client) (*Shop, error) {
 		return nil, err
 	}
 	s := &Shop{cfg: cfg, dk: dk, fj: fj, db: db, runs: map[string]*Run{}, stop: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), now: time.Now, quit: make(chan struct{})}
+	s.probe, s.nodes = s.readProbe, noNodes{}
 	dirs, _ := os.ReadDir(filepath.Join(cfg.DataDir, "runs"))
 	for _, d := range dirs {
 		b, err := os.ReadFile(filepath.Join(cfg.DataDir, "runs", d.Name(), "run.json"))
@@ -542,11 +553,9 @@ func (s *Shop) sizeFor(c Caller, sp Spec) (Spec, string) {
 	if sp.Minutes == 0 {
 		sp.Minutes = d.Minutes
 	}
-	if sp.GPU == "auto" {
-		sp.GPU = ""
-	}
 	if sp.GPU == "" {
-		if kind := s.gpuWorker(c); kind != "" {
+		// An auto GPU worker is placeGPU's to pick, before sizes.
+		if kind := s.gpuWorker(c); kind != "" && kind != "auto" {
 			if why = needsGPU(sp); why != "" {
 				sp.GPU = kind
 			}
@@ -603,11 +612,18 @@ func (s *Shop) sizeFor(c Caller, sp Spec) (Spec, string) {
 	return s.defaults(sp), why
 }
 
-// gpuWorker is the GPU kind this caller's GPU worker uses, or "".
+// gpuWorker is the GPU kind this caller's GPU worker uses, "auto" for the
+// picker, or "".
 func (s *Shop) gpuWorker(c Caller) string {
 	kind := s.cfg.DefaultGPU
 	if c.Defaults.GPU != "" {
 		kind = c.Defaults.GPU
+	}
+	if kind == "auto" {
+		if c.Owner || len(c.Limits.GPUs) > 0 {
+			return "auto"
+		}
+		return ""
 	}
 	if kind == "" || kind == "none" || !s.cfg.gpuKinds()[kind] {
 		return ""
@@ -629,13 +645,26 @@ func firstLine(s string, n int) string {
 	return s
 }
 
-// pickBackend chooses local or forge for a spec and caller.
-func (s *Shop) pickBackend(sp Spec, c Caller) (string, error) {
-	localOK := s.dk != nil && (sp.GPU == "" || s.cfg.LocalGPUs[sp.GPU])
-	label := s.cfg.ForgeRunners["cpu"]
-	if sp.GPU != "" {
-		label = s.cfg.ForgeRunners[sp.GPU]
+// pickBackendOn chooses the backend for a spec on a node. Another node is
+// reached through a Forgejo runner label for it (node/kind), or the node
+// system when there is one.
+func (s *Shop) pickBackendOn(sp Spec, c Caller, node string) (string, error) {
+	if node != localNode && node != "" {
+		if s.cfg.runnerFor(node, sp.GPU) == "" {
+			if sp.Keep {
+				return "", fmt.Errorf("node %s: workspaces run only on this machine for now (ports need Workshop's own Docker)", node)
+			}
+			return s.nodes.Backend(node, sp.GPU, sp)
+		}
+		if sp.Backend == "local" {
+			return "", fmt.Errorf("backend local is this machine, not node %s", node)
+		}
+		if sp.Keep {
+			return "", fmt.Errorf("node %s: workspaces run only on this machine for now (ports need Workshop's own Docker)", node)
+		}
 	}
+	localOK := s.dk != nil && (sp.GPU == "" || s.cfg.LocalGPUs[sp.GPU]) && (node == localNode || node == "")
+	label := s.cfg.runnerFor(node, sp.GPU)
 	forgeOK := s.cfg.forgeOn() && s.fj != nil && label != "" && !sp.Keep && sp.HasNetwork()
 	allowed := func(b string) bool { return c.Owner || has(c.Limits.Backends, b) }
 	switch sp.Backend {
@@ -659,7 +688,7 @@ func (s *Shop) pickBackend(sp Spec, c Caller) (string, error) {
 		case !sp.HasNetwork():
 			return "", errors.New("Forgejo jobs need the network to fetch their files: set network: true, or use backend local (runs are offline by default)")
 		case label == "":
-			return "", fmt.Errorf("no Forgejo runner label for %q in WORKSHOP_FORGE_RUNNERS", map[bool]string{true: sp.GPU, false: "cpu"}[sp.GPU != ""])
+			return "", fmt.Errorf("no Forgejo runner label for %q in WORKSHOP_FORGE_RUNNERS", placeName(node, map[bool]string{true: sp.GPU, false: "cpu"}[sp.GPU != ""]))
 		}
 		if !allowed("forge") {
 			return "", fmt.Errorf("%s may not use Forgejo runners", c.Name)
@@ -704,11 +733,21 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	if startAt > unix(s.now().Add(maxHoldAhead)) {
 		return Run{}, fmt.Errorf("start_at is more than %d days ahead: pick a nearer time", int(maxHoldAhead.Hours()/24))
 	}
-	autoGPU := sp.GPU == "" || sp.GPU == "auto"
+	autoGPU := sp.GPU == "" || sp.GPU == "auto" || sp.GPU == "gpu"
 	autoSize := sp.CPUs == 0 && sp.MemoryMB == 0
-	sp, why := s.sizeFor(c, sp)
-	if gpuWhy == "" && why != "" {
-		gpuWhy = "GPU worker: " + why
+	// One pick at a time, until the run is in s.runs, so two runs can't
+	// both take the last slot on a GPU.
+	s.pickMu.Lock()
+	defer s.pickMu.Unlock()
+	sp, node, why, picked, err := s.placeRun(c, sp, true)
+	if err != nil {
+		return Run{}, err
+	}
+	if retryOf != "" && sp.GPU == "" {
+		return Run{}, errors.New(why)
+	}
+	if why != "" {
+		gpuWhy = strings.TrimSpace(strings.TrimPrefix(gpuWhy+"; "+why, "; "))
 	}
 	if err := sp.check(c, s.cfg.gpuKinds(), s.cfg.MaxMinutes); err != nil {
 		return Run{}, err
@@ -716,7 +755,7 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	if (s.cfg.MaxCPUs > 0 && sp.CPUs > s.cfg.MaxCPUs+1e-9) || (s.cfg.MaxMemoryMB > 0 && sp.MemoryMB > s.cfg.MaxMemoryMB) {
 		return Run{}, fmt.Errorf("asked for %v CPUs and %d MB, but one run may have at most %v CPUs and %d MB", sp.CPUs, sp.MemoryMB, s.cfg.MaxCPUs, s.cfg.MaxMemoryMB)
 	}
-	backend, err := s.pickBackend(sp, c)
+	backend, err := s.pickBackendOn(sp, c, node)
 	if err != nil {
 		return Run{}, err
 	}
@@ -725,7 +764,7 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	}
 	now := s.now()
 	r := &Run{ID: newID(), Caller: c.Name, Kind: "job", Backend: backend, State: Queued, Spec: sp, Created: unix(now),
-		AutoGPU: autoGPU, AutoSize: autoSize, RetryOf: retryOf, GPUReason: gpuWhy}
+		AutoGPU: autoGPU, AutoSize: autoSize, RetryOf: retryOf, GPUReason: gpuWhy, GPUPicked: picked, Node: node}
 	if sp.Keep {
 		r.Kind = "workspace"
 	}
@@ -783,7 +822,8 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	s.save(r)
 	v := r.view()
 	s.mu.Unlock()
-	s.appendLog(r.ID, fmt.Sprintf("== workshop: %s %s from %s on %s: %s, %g CPUs, %d MB%s\n", r.Kind, r.ID, c.Name, backend, sp.Image, sp.CPUs, sp.MemoryMB,
+	s.appendLog(r.ID, fmt.Sprintf("== workshop: %s %s from %s on %s%s: %s, %g CPUs, %d MB%s\n", r.Kind, r.ID, c.Name, backend,
+		map[bool]string{true: " (node " + node + ")", false: ""}[node != localNode], sp.Image, sp.CPUs, sp.MemoryMB,
 		map[bool]string{true: ", GPU " + sp.GPU, false: ""}[sp.GPU != ""]))
 	if gpuWhy != "" {
 		s.appendLog(r.ID, "== workshop: "+gpuWhy+"\n")

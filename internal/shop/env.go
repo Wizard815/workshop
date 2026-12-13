@@ -103,7 +103,7 @@ func ConfigFromEnv(env []string) (Config, error) {
 		}
 	}
 	for k := range c.ForgeRunners {
-		if _, ok := gpus[k]; k != "cpu" && !ok {
+		if _, ok := gpus[k]; k != "cpu" && !ok && !strings.Contains(k, "/") {
 			errs = append(errs, fmt.Sprintf("WORKSHOP_FORGE_RUNNERS names %q, which WORKSHOP_GPUS doesn't describe", k))
 		}
 	}
@@ -113,8 +113,69 @@ func ConfigFromEnv(env []string) (Config, error) {
 	if c.ReadToken != "" && len(c.ReadToken) < 24 {
 		errs = append(errs, "WORKSHOP_READ_TOKEN is shorter than 24 characters")
 	}
-	if g := c.DefaultGPU; g != "" && g != "none" && !c.gpuKinds()[g] {
-		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU=%s: no GPU of that kind can run here (WORKSHOP_GPUS plus WORKSHOP_LOCAL_GPUS or WORKSHOP_FORGE_RUNNERS)", g))
+	if g := c.DefaultGPU; g != "" && g != "none" && g != "auto" && !c.gpuKinds()[g] {
+		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU=%s: no GPU of that kind can run here (WORKSHOP_GPUS plus WORKSHOP_LOCAL_GPUS or WORKSHOP_FORGE_RUNNERS), and it isn't auto", g))
+	}
+	// The GPU picker.
+	c.GPUStatusURL = get("WORKSHOP_GPU_STATUS_URL", "")
+	if u := c.GPUStatusURL; u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU_STATUS_URL=%q is not an http(s) URL", u))
+	}
+	c.GPUFreeUtil = num("WORKSHOP_GPU_FREE_UTIL", 10)
+	c.GPUNeedMB = int64(num("WORKSHOP_GPU_NEED_MB", 2048))
+	c.GPUStatusMaxMiB = int64(num("WORKSHOP_GPU_STATUS_MAX_MIB", 1024))
+	c.GPUMaxTemp = num("WORKSHOP_GPU_MAX_TEMP", 80)
+	c.GPUSlots = int(num("WORKSHOP_GPU_SLOTS", 1))
+	switch {
+	case c.GPUFreeUtil < 0 || c.GPUFreeUtil > 100:
+		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU_FREE_UTIL=%g: a percent from 0 to 100", c.GPUFreeUtil))
+	case c.GPUNeedMB < 0 || c.GPUStatusMaxMiB < 0:
+		errs = append(errs, "WORKSHOP_GPU_NEED_MB and WORKSHOP_GPU_STATUS_MAX_MIB can't be below 0")
+	case c.GPUMaxTemp < 0:
+		errs = append(errs, "WORKSHOP_GPU_MAX_TEMP can't be below 0 (0 = no check)")
+	case c.GPUSlots < 1:
+		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU_SLOTS=%d: give 1 or more", c.GPUSlots))
+	}
+	if probes, err := ParseGPUProbes(get("WORKSHOP_GPU_PROBE", ""), gpus); err != nil {
+		errs = append(errs, "WORKSHOP_GPU_PROBE: "+err.Error())
+	} else {
+		c.GPUProbes = probes
+	}
+	for k := range c.ForgeRunners {
+		if node, kind := splitPlace(k); node != localNode {
+			if _, ok := gpus[kind]; (kind != "cpu" && !ok) || !reName.MatchString(node) {
+				errs = append(errs, fmt.Sprintf("WORKSHOP_FORGE_RUNNERS names %q: write node/cpu or node/<a kind in WORKSHOP_GPUS>", k))
+			}
+		}
+	}
+	if v := get("WORKSHOP_GPU_ORDER", ""); v != "" {
+		for _, p := range splitList(v) {
+			node, kind, err := parsePlace(p, gpus)
+			if err != nil {
+				errs = append(errs, "WORKSHOP_GPU_ORDER: "+err.Error())
+				continue
+			}
+			c.GPUOrder = append(c.GPUOrder, placeName(node, kind))
+		}
+	} else {
+		// This machine's kinds as WORKSHOP_GPUS lists them, then other nodes'.
+		c.GPUOrder = gpuNames(get("WORKSHOP_GPUS", ""))
+		var far []string
+		for k := range c.ForgeRunners {
+			if node, kind := splitPlace(k); node != localNode && kind != "cpu" {
+				far = append(far, k)
+			}
+		}
+		sort.Strings(far)
+		c.GPUOrder = append(c.GPUOrder, far...)
+	}
+	for _, n := range splitList(get("WORKSHOP_CPU_ORDER", localNode)) {
+		node, err := cpuNode(n)
+		if err != nil {
+			errs = append(errs, "WORKSHOP_CPU_ORDER: "+err.Error())
+			continue
+		}
+		c.CPUOrder = append(c.CPUOrder, node)
 	}
 	// Callers: WORKSHOP_KEY_<NAME>=<key>, WORKSHOP_LIMITS_<NAME>=cpus=2,...
 	var names []string

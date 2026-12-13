@@ -145,6 +145,9 @@ func (w *Web) Handler() http.Handler {
 	mux.HandleFunc("GET /api/info", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		writeJSON(rw, w.S.Info(c))
 	}))
+	mux.HandleFunc("GET /api/gpus", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		writeJSON(rw, w.S.GPUs(c))
+	}))
 	mux.HandleFunc("GET /api/limits", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		writeJSON(rw, map[string]any{"caller": c.Name, "owner": c.Owner, "limits": c.Limits})
 	}))
@@ -504,7 +507,7 @@ func listed(r Run) map[string]any {
 		"image": r.Spec.Image, "gpu": r.Spec.GPU, "cpus": r.Spec.CPUs, "memory_mb": r.Spec.MemoryMB, "created": r.Created, "started": r.Started,
 		"finished": r.Finished, "exit_code": r.ExitCode, "peak_cores": r.PeakCores, "peak_memory_mb": r.PeakMemoryMB, "runner": r.Runner,
 		"summary": Summary(r), "link": "/runs/" + r.ID, "out_bytes": r.OutBytes, "note": r.Note, "error": r.Error,
-		"hold": r.Hold, "start_at": r.StartAt, "ports": r.Spec.Ports, "cores_now": r.CoresNow, "memory_mb_now": r.MemoryMBNow,
+		"hold": r.Hold, "start_at": r.StartAt, "node": placeNode(r.Node), "gpu_reason": r.GPUReason, "ports": r.Spec.Ports, "cores_now": r.CoresNow, "memory_mb_now": r.MemoryMBNow,
 	}
 }
 
@@ -515,8 +518,12 @@ func (s *Shop) detail(r Run) map[string]any {
 // Info is what the lab offers.
 func (s *Shop) Info(c Caller) map[string]any {
 	gpus := []map[string]any{}
-	for k := range s.cfg.gpuKinds() {
-		gpus = append(gpus, map[string]any{"name": k, "local": s.cfg.LocalGPUs[k], "forge": s.cfg.ForgeRunners[k]})
+	for _, p := range s.places() {
+		node, k := splitPlace(p)
+		if !s.cfg.gpuKinds()[k] {
+			continue
+		}
+		gpus = append(gpus, map[string]any{"name": p, "node": node, "kind": k, "local": node == localNode && s.cfg.LocalGPUs[k], "forge": s.cfg.runnerFor(node, k)})
 	}
 	cpu := s.defaultsFor(c, Spec{Command: "true", GPU: "none"})
 	workers := map[string]any{"cpu": map[string]any{"cpus": cpu.CPUs, "memory_mb": cpu.MemoryMB, "image": cpu.Image, "minutes": cpu.Minutes}}

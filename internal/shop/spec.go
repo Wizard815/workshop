@@ -12,12 +12,20 @@ import (
 // Spec is what a caller asks for. A test preset (tests/<name>.yaml in the
 // tests repo) fills in what the request leaves out.
 type Spec struct {
-	Test     string            `json:"test,omitempty" yaml:"-"`
-	Title    string            `json:"title,omitempty" yaml:"title"`
-	Image    string            `json:"image,omitempty" yaml:"image"`
-	CPUs     float64           `json:"cpus,omitempty" yaml:"cpus"`
-	MemoryMB int64             `json:"memory_mb,omitempty" yaml:"memory_mb"`
-	GPU      string            `json:"gpu,omitempty" yaml:"gpu"`
+	Test     string  `json:"test,omitempty" yaml:"-"`
+	Title    string  `json:"title,omitempty" yaml:"title"`
+	Image    string  `json:"image,omitempty" yaml:"image"`
+	CPUs     float64 `json:"cpus,omitempty" yaml:"cpus"`
+	MemoryMB int64   `json:"memory_mb,omitempty" yaml:"memory_mb"`
+	GPU      string  `json:"gpu,omitempty" yaml:"gpu"` // a kind, node/kind, auto (the first free), none
+	// The GPU picker: places to try in order (overrides WORKSHOP_GPU_ORDER),
+	// and the VRAM the run needs free (default WORKSHOP_GPU_NEED_MB).
+	GPUOrder []string `json:"gpu_order,omitempty" yaml:"gpu_order"`
+	VRAMMB   int64    `json:"vram_mb,omitempty" yaml:"vram_mb"`
+	// Where a CPU run goes: nodes in order (overrides WORKSHOP_CPU_ORDER);
+	// CPUNode is one node, short for a CPUOrder of one.
+	CPUOrder []string          `json:"cpu_order,omitempty" yaml:"cpu_order"`
+	CPUNode  string            `json:"cpu_node,omitempty" yaml:"cpu_node"`
 	Packages []string          `json:"packages,omitempty" yaml:"packages"`
 	Setup    string            `json:"setup,omitempty" yaml:"setup"`
 	Command  string            `json:"command,omitempty" yaml:"command"`
@@ -65,6 +73,15 @@ func (s Spec) merge(p Spec) Spec {
 	}
 	if s.GPU == "" {
 		s.GPU = p.GPU
+	}
+	if len(s.GPUOrder) == 0 {
+		s.GPUOrder = p.GPUOrder
+	}
+	if s.VRAMMB == 0 {
+		s.VRAMMB = p.VRAMMB
+	}
+	if len(s.CPUOrder) == 0 && s.CPUNode == "" {
+		s.CPUOrder, s.CPUNode = p.CPUOrder, p.CPUNode
 	}
 	if len(s.Packages) == 0 {
 		s.Packages = p.Packages
@@ -235,6 +252,9 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 	}
 	if s.MemoryMB < 64 || s.MemoryMB > 1<<20 {
 		return fmt.Errorf("memory_mb %d: give at least 64", s.MemoryMB)
+	}
+	if s.VRAMMB < 0 || s.VRAMMB > 1<<20 {
+		return fmt.Errorf("vram_mb %d: give 0 or more", s.VRAMMB)
 	}
 	if s.GPU != "" && !gpus[s.GPU] {
 		return fmt.Errorf("gpu %q: this Workshop knows %s", s.GPU, known(gpus))

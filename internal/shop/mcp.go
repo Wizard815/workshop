@@ -53,7 +53,10 @@ const specProps = `
  "image": {"type": "string", "description": "Docker image, e.g. debian:bookworm-slim, python:3.12-slim"},
  "cpus": {"type": "number"}, "memory_mb": {"type": "integer"},
  "shm_mb": {"type": "integer", "description": "/dev/shm size; Chromium and PyTorch want 1024+"},
- "gpu": {"type": "string", "description": "a GPU kind from workshop_info; leave out to let Workshop pick (the GPU worker when the request looks like it needs one, or a retry on it after a GPU error); none = never a GPU"},
+ "gpu": {"type": "string", "description": "a GPU kind from workshop_info (node/kind for another machine); auto = the first free GPU, else the CPU (the run's gpu_reason says why); leave out to let Workshop pick (the GPU worker when the request looks like it needs one, or a retry on it after a GPU error); none = never a GPU"},
+ "gpu_order": {"type": "array", "items": {"type": "string"}, "description": "for gpu auto: places to try in order, e.g. [\"p4\", \"mi50\"]"},
+ "vram_mb": {"type": "integer", "description": "for gpu auto: VRAM the run needs free"},
+ "cpu_order": {"type": "array", "items": {"type": "string"}, "description": "nodes a CPU run may go to, in order (local = this machine)"},
  "packages": {"type": "array", "items": {"type": "string"}, "description": "installed first with the image's package manager"},
  "setup": {"type": "string", "description": "sh run before the command (pip install, builds)"},
  "repo": {"type": "string", "description": "owner/name of a forge repo, unpacked in /work/repo"},
@@ -93,6 +96,7 @@ func tools() []tool {
 			InputSchema: schema(`"query": {"type": "string"}, "in_log": {"type": "string"}, "state": {"type": "string"}, "gpu": {"type": "string"}, "days": {"type": "number"}, "id": {"type": "string"}, "limit": {"type": "integer"}`), Annotations: ro},
 		{Name: "cancel_run", Description: "Stop a job, or close a workspace.", InputSchema: schema(`"id": {"type": "string"}`, "id")},
 		{Name: "list_tests", Description: "The named tests (tests/<name>.yaml in the tests repo).", InputSchema: schema(""), Annotations: ro},
+		{Name: "list_gpus", Description: "Each GPU place (kind, or node/kind), where it runs, its probe and a live reading: util, VRAM, temperature, free or not and why, Workshop runs on it.", InputSchema: schema(""), Annotations: ro},
 		{Name: "workshop_info", Description: "What this Workshop offers (GPU kinds, backends, room left) and your limits.", InputSchema: schema(""), Annotations: ro},
 		{Name: "start_workspace", Description: "Start a workspace: a container that stays up (paused when quiet) so you can run many commands in it. Give a session name to get the same workspace back later. Waits until setup is done.",
 			InputSchema: schema(specProps + `, "session": {"type": "string", "description": "your name for it; the same name returns the same workspace"}, "hours": {"type": "number", "description": "how long it may live"}`)},
@@ -384,6 +388,8 @@ func (m *MCP) call(ctx context.Context, c Caller, name string, args json.RawMess
 			return "", err
 		}
 		return jsonText(ts), nil
+	case "list_gpus":
+		return jsonText(s.GPUs(c)), nil
 	case "workshop_info":
 		info := s.Info(c)
 		info["limits"] = c.Limits

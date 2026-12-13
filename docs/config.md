@@ -17,10 +17,19 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `WORKSHOP_CPUSET` (compose), `WORKSHOP_SELF_CPUS` | any, `1` | host CPUs Workshop may use. At boot it keeps the first `WORKSHOP_SELF_CPUS` for the app and its Docker and pins every run to the rest |
 | `WORKSHOP_BUSY_LOAD` | `0.8` | load per core above which local runs wait; `0` = off |
 | `WORKSHOP_IMAGE`, `WORKSHOP_CPUS`, `WORKSHOP_MEMORY_MB`, `WORKSHOP_MINUTES`, `WORKSHOP_HOURS` | `debian:bookworm-slim`, 1, 1024, 15, 8 | the CPU worker: defaults for what a request leaves out (kept within a caller's limits) |
-| `WORKSHOP_GPU`, `WORKSHOP_GPU_CPUS`, `WORKSHOP_GPU_MEMORY_MB`, `WORKSHOP_GPU_SHM_MB` | none, 4, 8192, 2048 | the GPU worker: what a request gets when it names no GPU but looks like it needs one (cuda, rocm, torch.cuda, `-ngl`, ...). Only for callers whose limits list that GPU |
+| `WORKSHOP_GPU`, `WORKSHOP_GPU_CPUS`, `WORKSHOP_GPU_MEMORY_MB`, `WORKSHOP_GPU_SHM_MB` | none, 4, 8192, 2048 | the GPU worker: what a request gets when it names no GPU but looks like it needs one (cuda, rocm, torch.cuda, `-ngl`, ...). Only for callers whose limits list that GPU. `auto` = the first free GPU, else the CPU |
+| `WORKSHOP_GPU_ORDER` | the kinds in `WORKSHOP_GPUS`, in that order, then other nodes' | places `gpu: "auto"` tries, first free wins: `p4,mi50,codebox/mi50` ([gpu.md](gpu.md)) |
+| `WORKSHOP_GPU_PROBE` | | how each place is read: `mi50=sysfs:0000:b1:00.0,p4=status:nvidia,codebox/mi50=status:http://host:8071/gpu.json#amd0`. No probe = never free for auto |
+| `WORKSHOP_GPU_STATUS_URL` | | the JSON GPU status for `status:<id>` probes; empty = those are unknown, so not free |
+| `WORKSHOP_GPU_FREE_UTIL` | `10` | free = util at or below this percent |
+| `WORKSHOP_GPU_NEED_MB` | `2048` | VRAM a run needs free when it doesn't say (`vram_mb`) |
+| `WORKSHOP_GPU_STATUS_MAX_MIB` | `1024` | status probes have no totals: free = this much VRAM in use or less |
+| `WORKSHOP_GPU_MAX_TEMP` | `80` | free = cooler than this (C); `0` = no check |
+| `WORKSHOP_GPU_SLOTS` | `1` | Workshop's own live runs per place |
+| `WORKSHOP_CPU_ORDER` | `local` | nodes a CPU run may go to, first that can take it wins |
 | `WORKSHOP_GPU_RETRY` | `on` | a job that named no GPU, ran on the CPU worker and failed with a GPU error ("No CUDA GPUs are available", `hipErrorNoDevice`, ...) is started once more on the GPU worker; waiting on the first run gives the retry's answer (`retried_as`, `retry_of`) |
 | `TZ` | container's | the time zone for schedules' `at` times, e.g. `America/Detroit` |
-| `WORKSHOP_DEFAULTS_<NAME>` | | a caller's own worker size: `cpus=0.5,memory_mb=512,image=...,minutes=5,gpu=p4\|none`. Must fit its limits |
+| `WORKSHOP_DEFAULTS_<NAME>` | | a caller's own worker size: `cpus=0.5,memory_mb=512,image=...,minutes=5,gpu=p4\|auto\|none`. Must fit its limits |
 | `WORKSHOP_DATA` (files) | | `runs/<id>/` per run (run.json, output.log, out.tar.gz; the newest `WORKSHOP_KEEP_RUNS`) and `history.db` (SQLite: every run, plus the last 400 log lines; rebuilt from the folders if lost) |
 | `WORKSHOP_MAX_MINUTES` | `360` | longest job for anyone |
 | `WORKSHOP_IDLE_PAUSE` | `10m` | a quiet workspace is paused after this (use through the port proxy counts as use) |
@@ -33,7 +42,7 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `FORGE_URL`, `FORGE_TOKEN` | | Forgejo, and a token that reads the tests repo and starts workflows |
 | `WORKSHOP_TESTS_REPO`, `WORKSHOP_TESTS_REF` | , `main` | the tests repo (`owner/name`) |
 | `WORKSHOP_WORKFLOW` | `workshop-run.yml` | the workflow file in it |
-| `WORKSHOP_FORGE_RUNNERS` | `cpu=ubuntu-latest` | runs-on label for CPU jobs and for each GPU kind |
+| `WORKSHOP_FORGE_RUNNERS` | `cpu=ubuntu-latest` | runs-on label for CPU jobs and for each GPU kind; `node/kind=label` for a runner on another machine (`codebox/mi50=codebox-gpu-1`) |
 | `WORKSHOP_OPEN` | | `1` = no login (local demo only) |
 
 ## Callers

@@ -78,7 +78,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
         <label>CPUs<input id="f_cpus" type="number" step="0.5" min="0.5" placeholder="1"></label>
         <label>Memory (MB)<input id="f_mem" type="number" min="64" placeholder="1024"></label>
         <label>/dev/shm (MB)<input id="f_shm" type="number" min="0" placeholder="256"></label>
-        <label>GPU<select id="f_gpu"><option value="">Workshop picks</option><option value="none">none</option></select></label>
+        <label>GPU<select id="f_gpu"><option value="">Workshop picks</option><option value="auto">auto (first free)</option><option value="none">none</option></select></label>
         <label>Minutes<input id="f_min" type="number" min="1" placeholder="15"></label>
         <label>Backend<select id="f_backend"><option>auto</option><option>local</option><option>forge</option></select></label>
       </div>
@@ -108,6 +108,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
         <div style="flex:1;min-width:240px">
           <div class="muted" style="font-size:13px" id="budgetText">Workshop's Docker</div>
           <div class="meter" aria-hidden="true"><i id="budgetBar" style="width:0"></i></div>
+          <div class="muted" style="font-size:13px;margin-top:4px" id="gpuText"></div>
         </div>
         <label>Caller<select id="filterCaller"><option value="">everyone</option></select></label>
         <label>State<select id="filterState"><option value="">any</option><option value="active">going</option><option>held</option><option>passed</option><option>failed</option></select></label>
@@ -206,7 +207,13 @@ function show(id) { for (const s of ['login', 'list', 'detail']) $(s).classList.
 function route() {
   clearTimeout(timer);
   const m = location.pathname.match(/^\/runs\/([\w-]+)/);
-  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); $('h_logLabel').classList.toggle('hidden', me.read_only); hist(); scheds(); }
+  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); $('h_logLabel').classList.toggle('hidden', me.read_only); hist(); scheds(); gpus(); }
+}
+async function gpus() {
+  try {
+    const d = await api('/api/gpus');
+    $('gpuText').textContent = (d.gpus || []).length ? 'GPUs: ' + d.gpus.map(g => g.free ? g.why : (g.why || g.place) + (g.reach ? ' (' + g.reach + ')' : '')).join(' · ') : '';
+  } catch (e) { $('gpuText').textContent = ''; }
 }
 async function list() {
   try {
@@ -281,7 +288,7 @@ async function detail() {
       ['Size', `${s.cpus} CPU, ${s.memory_mb} MB${s.shm_mb ? ', shm ' + s.shm_mb + ' MB' : ''}${s.gpu ? ', GPU ' + s.gpu : ''}`], ['Network', s.network === true ? 'on' : 'off'],
       ['Time limit', s.keep ? (s.hours + ' h (workspace)') : (s.minutes + ' min')], ['Packages', (s.packages || []).join(' ')], ['Repo', s.repo ? `${s.repo}@${s.ref}${s.dir ? ' /' + s.dir : ''}` : ''],
       ['Started', r.started ? new Date(r.started * 1000).toLocaleString() : ''], ['Took', dur(r.started, r.finished)], ['Peak', r.peak_memory_mb ? `${r.peak_memory_mb} MB, ${r.peak_cores} cores` : ''],
-      ['Expires', r.expires ? new Date(r.expires * 1000).toLocaleString() : ''], ['GPU worker', r.gpu_reason || ''], ['Retry of', r.retry_of || ''], ['Tried again as', r.retried_as && r.retried_as !== '(starting)' ? r.retried_as : ''], ['Command', s.command || '']].filter(x => x[1]);
+      ['Expires', r.expires ? new Date(r.expires * 1000).toLocaleString() : ''], ['Node', r.node && r.node !== 'local' ? r.node : ''], ['Why this GPU', r.gpu_reason || ''], ['Retry of', r.retry_of || ''], ['Tried again as', r.retried_as && r.retried_as !== '(starting)' ? r.retried_as : ''], ['Command', s.command || '']].filter(x => x[1]);
     $('dKV').innerHTML = kv.map(([k, v]) => `<div>${esc(k)}</div><div class="mono" style="white-space:pre-wrap">${esc(v)}</div>`).join('');
     $('outBtn').classList.toggle('hidden', !r.out_bytes); $('outBtn').href = `/api/runs/${r.id}/out`;
     $('forgeBtn').classList.toggle('hidden', !r.forge_url); $('forgeBtn').href = r.forge_url || '#';

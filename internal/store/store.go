@@ -6,6 +6,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -41,6 +42,8 @@ type Row struct {
 	PeakCores    float64 `json:"peak_cores,omitempty"`
 	LogBytes     int64   `json:"log_bytes"`
 	OutBytes     int64   `json:"out_bytes,omitempty"`
+	GPUReason    string  `json:"gpu_reason,omitempty"` // from JSON when read back
+	Node         string  `json:"node,omitempty"`       // from JSON when read back
 	JSON         string  `json:"-"`
 }
 
@@ -201,6 +204,13 @@ func (s *Store) Search(q Query) ([]Row, error) {
 		if exit.Valid {
 			e := int(exit.Int64)
 			r.ExitCode = &e
+		}
+		var extra struct {
+			GPUReason string `json:"gpu_reason"`
+			Node      string `json:"node"`
+		}
+		if json.Unmarshal([]byte(r.JSON), &extra) == nil {
+			r.GPUReason, r.Node = extra.GPUReason, extra.Node
 		}
 		out = append(out, r)
 	}

@@ -16,9 +16,81 @@ WORKSHOP_GPUS=mi50=/dev/kfd+/dev/dri+seccomp,p4=nvidia
 - NVIDIA: `nvidia` asks the NVIDIA runtime for the GPUs (needs the toolkit
   where the job runs). Never tested on real hardware.
 - PyTorch wants `shm_mb` of 8192 or more.
+- One card only: list its own files instead of all of `/dev/dri`, e.g.
+  `mi50=/dev/kfd+/dev/dri/card3+/dev/dri/renderD130+seccomp` passes MI50 #2
+  and nothing else (jobs and workspaces alike). Workshop adds no GPU env
+  vars, so Vulkan sees just that card.
 
 Where a kind runs: `WORKSHOP_LOCAL_GPUS` (Workshop's own Docker, with the
 devices in compose) or `WORKSHOP_FORGE_RUNNERS` (a runner label).
+
+## Places and nodes
+
+A place is a GPU kind on a machine (a node): `mi50` is this machine,
+`codebox/mi50` is codebox. `cpu` and `codebox/cpu` are CPU places. A runner
+label for another machine goes in `WORKSHOP_FORGE_RUNNERS` the same way:
+`codebox/mi50=codebox-gpu-1,codebox/cpu=codebox-cpu`. A label with no node
+in front counts as this machine.
+
+There is no node system yet. A node with no runner label for that place is
+"not connected" and is skipped. Workspaces run only on this machine for now,
+because ports need Workshop's own Docker.
+
+## gpu: "auto"
+
+`"gpu": "auto"` (or `"gpu"`) takes the first free place in order: the
+request's `gpu_order` (e.g. `["mi50", "p4"]`), else `WORKSHOP_GPU_ORDER`.
+Only places the caller's `gpus=` allow and that this run can reach count.
+If none is free, the run goes on the CPU. It never waits and never fails for
+that. The run's `gpu_reason` says what Workshop saw, for example:
+
+- `auto: p4 busy: util 100%; mi50 free (util 0%, 31.9 GiB free, 30 C)`
+- `auto: p4 busy: util 100%; mi50 busy: util 90%; codebox/mi50 free (...) → running on codebox`
+- `auto: no GPU free (mi50 busy: util 64%; p4 busy: util 100%), running on CPU`
+
+When the free GPU is on another node, the whole run goes there.
+
+A place is free when all of these hold:
+
+- It has a probe in `WORKSHOP_GPU_PROBE`. No probe: never free for auto
+  (naming it, `"gpu": "p4"`, still works).
+- Util is at most `WORKSHOP_GPU_FREE_UTIL` (sysfs: the highest of 3 samples
+  300 ms apart).
+- Free VRAM is at least the run's `vram_mb` (or `WORKSHOP_GPU_NEED_MB`). A
+  status probe has no totals, so there it is VRAM in use at most
+  `WORKSHOP_GPU_STATUS_MAX_MIB`, and the service must not call it busy.
+- It is cooler than `WORKSHOP_GPU_MAX_TEMP` (skipped if it can't be read).
+- Fewer than `WORKSHOP_GPU_SLOTS` of Workshop's own live runs are on it.
+- A status reading is at most 60 s old.
+
+Probes:
+
+- `sysfs:<pci address>`: an AMD card on this machine, read from
+  `/sys/bus/pci/devices/<address>` (busy percent, VRAM, hwmon temperature).
+- `status:<id>`: a GPU in the JSON at `WORKSHOP_GPU_STATUS_URL`
+  (`{"time", "age_s", "gpus": [{"id", "util", "vram_mib", "busy"}]}`). No URL
+  set: unknown, so not free.
+- `status:<url>#<id>`: the same from another node's own service.
+
+Each probe gives up after 2 s.
+
+```sh
+WORKSHOP_GPU_ORDER=p4,mi50
+WORKSHOP_GPU_PROBE=mi50=sysfs:0000:b1:00.0,p4=status:nvidia
+WORKSHOP_GPU_STATUS_URL=http://192.168.20.5:8071/gpu.json
+```
+
+Argos already steps around VRAM other apps hold, so Workshop only stays off
+busy cards. MI50 #1 has no probe and isn't in the order, so auto never takes it.
+
+`GET /api/gpus` (and MCP `list_gpus`) shows each place, where it runs, its
+probe and a live reading.
+
+## CPU places
+
+A CPU run goes to the first place in the request's `cpu_order` (or
+`cpu_node`), else `WORKSHOP_CPU_ORDER` (default `local`), that it can reach.
+A run that needs a GPU goes where its GPU is, whatever the CPU order says.
 
 ## MI50s belong to Argos
 
@@ -47,11 +119,16 @@ Left out, Workshop picks:
    packages mention cuda, rocm, nvidia-smi, torch.cuda, `-ngl`, vllm, ...), it
    runs on the GPU worker: `WORKSHOP_GPU` with `WORKSHOP_GPU_CPUS`,
    `WORKSHOP_GPU_MEMORY_MB` and `WORKSHOP_GPU_SHM_MB` for whatever the request
-   didn't size itself. The run's `gpu_reason` says why.
+   didn't size itself. The run's `gpu_reason` says why. `WORKSHOP_GPU=auto`
+   takes the first free GPU instead, and the CPU worker if none is free.
 2. Otherwise it runs on the CPU worker. If that job fails and its log shows a
    GPU error, it is started once more on the GPU worker (`retried_as` on the
    first run, `retry_of` on the second). Waiting on the first run waits for
    the retry.
+
+   With `WORKSHOP_GPU=auto` (or a run that asked for `auto`), the retry takes
+   the first free GPU; if none is free there is no retry, and the first
+   run's note says why.
 
 Both only happen for callers whose limits list that GPU, and the sizes are
 cut down to the caller's limits. Turn the retry off with `WORKSHOP_GPU_RETRY=off`.

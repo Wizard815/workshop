@@ -175,11 +175,7 @@ func (s *Shop) AddSchedule(ctx context.Context, c Caller, in ScheduleIn) (Schedu
 		}
 		full = full.merge(p)
 	}
-	full, _ = s.sizeFor(c, full)
-	if err := full.check(c, s.cfg.gpuKinds(), s.cfg.MaxMinutes); err != nil {
-		return ScheduleView{}, err
-	}
-	if _, err := s.pickBackend(full, c); err != nil {
+	if err := s.precheck(c, full); err != nil {
 		return ScheduleView{}, err
 	}
 	if !c.Owner {
