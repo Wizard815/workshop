@@ -1,7 +1,7 @@
 #!/bin/sh
 # Workshop in one container: its own Docker (where runs live) and the app.
-# If either stops, the other is stopped and the container exits, so Docker
-# restarts both. Set WORKSHOP_DOCKER_HOST= (empty) for a Forgejo-only Workshop.
+# If Docker, the guard or the app stops, all stop and the container exits,
+# so Docker restarts them. Set WORKSHOP_DOCKER_HOST= (empty) for a Forgejo-only Workshop.
 #
 # At boot Workshop splits the CPUs and memory it was given (compose cpuset,
 # cpus and mem_limit) with cgroup v2:
@@ -47,19 +47,31 @@ else
   echo "workshop: no cgroup v2 here, so runs' CPU and memory are not enforced" >&2
 fi
 
+# The real Docker socket: only root and the user guard can reach it.
+real=/run/docker-real/docker.sock
+guarded=${WORKSHOP_DOCKER_HOST#unix://}
 # "dockerd" first: otherwise the dind script also adds tcp://0.0.0.0:2375 (no TLS)
-dind dockerd --host="${WORKSHOP_DOCKER_HOST}" --group=workshop --userns-remap=default $parent &
+dind dockerd --host="unix://$real" --group=guard --userns-remap=default $parent &
 docker_pid=$!
-trap 'kill -TERM "$docker_pid" ${app_pid:+"$app_pid"} 2>/dev/null' TERM INT
+trap 'kill -TERM "$docker_pid" ${guard_pid:+"$guard_pid"} ${app_pid:+"$app_pid"} 2>/dev/null' TERM INT
 i=0
-until docker info >/dev/null 2>&1; do
+until DOCKER_HOST="unix://$real" docker info >/dev/null 2>&1; do
   kill -0 "$docker_pid" 2>/dev/null || { wait "$docker_pid"; exit $?; }
   i=$((i + 1)); [ "$i" -gt 120 ] && { echo "workshop: the inner Docker didn't start in 2 minutes" >&2; exit 1; }
   sleep 1
 done
+# The guard: the app's only way to Docker (internal/guard).
+su-exec guard:guard /usr/local/bin/workshop guard "$real" "$guarded" &
+guard_pid=$!
+i=0
+until [ -S "$guarded" ]; do
+  kill -0 "$guard_pid" 2>/dev/null || { echo "workshop: the Docker guard didn't start" >&2; kill -TERM "$docker_pid"; wait; exit 1; }
+  i=$((i + 1)); [ "$i" -gt 30 ] && { echo "workshop: the Docker guard didn't start in 30 s" >&2; exit 1; }
+  sleep 1
+done
 su-exec workshop:workshop /usr/local/bin/workshop "$@" &
 app_pid=$!
-while kill -0 "$docker_pid" 2>/dev/null && kill -0 "$app_pid" 2>/dev/null; do sleep 2; done
-kill -TERM "$docker_pid" "$app_pid" 2>/dev/null
+while kill -0 "$docker_pid" 2>/dev/null && kill -0 "$guard_pid" 2>/dev/null && kill -0 "$app_pid" 2>/dev/null; do sleep 2; done
+kill -TERM "$docker_pid" "$guard_pid" "$app_pid" 2>/dev/null
 wait
 exit 1

@@ -55,6 +55,11 @@ curl -H "Authorization: Bearer $KEY" http://workshop:8175/api/runs -d '{
   need the internet `network=off` in their limits.
 - **Images without curl or wget** need the network on a Forgejo runner, to
   install curl before the job can fetch its files.
+- **The app never touches Docker directly.** A guard process (its own user)
+  holds the only way to the real socket and refuses anything Workshop doesn't
+  send: privileged runs, mounts, host network or user namespace, extra
+  capabilities, builds, volumes. Refusals are in the container log
+  (`guard: refused ...`).
 - **Limits are enforced by cgroup v2.** Each run gets its own cgroup with its
   `cpus` and `memory_mb` (a run can try for more; it is held to its CPUs and
   killed past its memory), all under one `/jobs` cgroup on the CPUs Workshop

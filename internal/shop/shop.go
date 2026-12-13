@@ -31,6 +31,7 @@ import (
 
 	"github.com/wizard815/workshop/internal/docker"
 	"github.com/wizard815/workshop/internal/forge"
+	"github.com/wizard815/workshop/internal/guard"
 	"github.com/wizard815/workshop/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -1197,7 +1198,7 @@ func (s *Shop) inTar(ctx context.Context, r *Run) ([]byte, error) {
 
 // caps are what a run's root may still do once everything else is
 // dropped: enough for package managers, nothing for the host.
-var caps = []string{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETUID", "SETGID", "KILL", "NET_BIND_SERVICE"}
+var caps = guard.Caps // the guard refuses any other
 
 func (s *Shop) runLocal(id string) {
 	r, ok := s.get(id)
@@ -1832,4 +1833,21 @@ func (s *Shop) releaseDue() {
 	for _, r := range due {
 		s.send(r, "its start time came")
 	}
+}
+
+// GuardPolicy is what the Docker guard lets a run have, from the same
+// settings: devices, groups and seccomp only for local GPUs, and the
+// per-run CPU and memory cap.
+func GuardPolicy(c Config) guard.Policy {
+	p := guard.Policy{Devices: map[string]bool{}, MaxCPUs: c.MaxCPUs, MaxMemoryMB: c.MaxMemoryMB}
+	for k := range c.LocalGPUs {
+		g := c.GPUs[k]
+		for _, d := range g.Devices {
+			p.Devices[d] = true
+		}
+		p.GIDs = p.GIDs || len(g.GIDs) > 0 || len(g.Devices) > 0
+		p.Seccomp = p.Seccomp || g.Seccomp
+		p.NVIDIA = p.NVIDIA || g.NVIDIA
+	}
+	return p
 }

@@ -1,11 +1,12 @@
 // workshop starts throwaway job and workspace containers for apps and AI
-// agents, on its own rootless Docker or on Forgejo runners. Settings come
+// agents, on its own Docker or on Forgejo runners. Settings come
 // from WORKSHOP_* variables; see docs/config.md.
 package main
 
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,6 +16,7 @@ import (
 	"github.com/wizard815/workshop/internal/docker"
 	"github.com/wizard815/workshop/internal/forge"
 	"github.com/wizard815/workshop/internal/gateway"
+	"github.com/wizard815/workshop/internal/guard"
 	"github.com/wizard815/workshop/internal/shop"
 )
 
@@ -24,6 +26,28 @@ func main() {
 		if err := shop.Relay(os.Args[2], os.Stdin, os.Stdout); err != nil {
 			os.Stderr.WriteString(err.Error() + "\n")
 			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 4 && os.Args[1] == "guard" {
+		// workshop guard <docker.sock> <listen.sock>: the filter in front of
+		// Workshop's own Docker (internal/guard). Only it can reach the real
+		// socket; the app talks to <listen.sock>.
+		cfg, err := shop.ConfigFromEnv(os.Environ())
+		if err != nil {
+			log.Fatalf("workshop guard can't start:\n%v", err)
+		}
+		_ = os.Remove(os.Args[3])
+		l, err := net.Listen("unix", os.Args[3])
+		if err != nil {
+			log.Fatal(err)
+		}
+		_ = os.Chmod(os.Args[3], 0o666) // its folder decides who may reach it
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+		defer stop()
+		log.Printf("workshop guard: %s -> %s", os.Args[3], os.Args[2])
+		if err := guard.Serve(ctx, l, guard.New(os.Args[2], shop.GuardPolicy(cfg))); err != nil {
+			log.Fatal(err)
 		}
 		return
 	}
