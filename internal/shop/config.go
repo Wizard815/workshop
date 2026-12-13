@@ -63,7 +63,8 @@ type Config struct {
 // ParseLimits reads "cpus=2,memory_mb=4096,gpus=mi50|p4,runs=2,minutes=30,
 // per_hour=10,workspaces=1,hours=8,images=debian:*|python:*,network=on,backends=local|forge,ports=on".
 // Anything left out is the safe default: 1 CPU, 1 GB, no GPU, 1 run,
-// 15 minutes, no workspaces, any image, network on, both backends, no ports.
+// 15 minutes, no workspaces, any image, network allowed when a request asks
+// for it (runs have none by default), both backends, no ports.
 func ParseLimits(s string) (Limits, error) {
 	l := Limits{CPUs: 1, MemoryMB: 1024, Schedules: 2, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}}
 	for _, part := range strings.Split(s, ",") {

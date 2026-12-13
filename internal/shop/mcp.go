@@ -62,7 +62,7 @@ const specProps = `
  "files_b64": {"type": "object", "additionalProperties": {"type": "string"}, "description": "binary files: path -> base64"},
  "env": {"type": "object", "additionalProperties": {"type": "string"}},
  "minutes": {"type": "integer", "description": "time limit"},
- "network": {"type": "boolean", "description": "false = no network at all"},
+ "network": {"type": "boolean", "description": "true = give the run a network (off by default; packages need it)"},
  "backend": {"type": "string", "enum": ["auto", "local", "forge"]},
  "title": {"type": "string"}`
 

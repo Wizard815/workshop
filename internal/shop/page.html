@@ -89,7 +89,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
       <label style="margin-top:12px">Setup (sh, runs first)<textarea id="f_setup"></textarea></label>
       <label style="margin-top:12px">Command (sh). Results go in /work/out<textarea id="f_cmd" placeholder="make test"></textarea></label>
       <div class="row" style="margin-top:12px">
-        <label class="check"><input id="f_net" type="checkbox" checked> Network</label>
+        <label class="check"><input id="f_net" type="checkbox"> Network (off unless ticked)</label>
         <label class="check"><input id="f_keep" type="checkbox"> Keep as a workspace</label>
         <label>Repeat<select id="f_repeat"><option value="">no, run once</option><option value="at">every day at</option><option value="days">some days at</option><option value="every">every</option></select></label>
         <label id="f_atL" class="hidden">Time<input id="f_at" type="time" value="03:00"></label>
@@ -278,7 +278,7 @@ async function detail() {
     $('dTitle').textContent = s.title || s.test || r.kind;
     $('dSummary').innerHTML = `<span class="badge ${esc(r.state)}">${esc(r.state)}</span> ${esc(d.summary)}${r.error ? ` <span class="err">${esc(r.error)}</span>` : ''}${r.note ? ` <span class="muted">${esc(r.note)}</span>` : ''}`;
     const kv = [['Run', r.id], ['Kind', r.kind], ['Caller', r.caller], ['Backend', r.backend + (r.runner ? ' (' + r.runner + ')' : '')], ['Image', s.image + (r.image_digest ? '\n' + r.image_digest : '')],
-      ['Size', `${s.cpus} CPU, ${s.memory_mb} MB${s.shm_mb ? ', shm ' + s.shm_mb + ' MB' : ''}${s.gpu ? ', GPU ' + s.gpu : ''}`], ['Network', s.network === false ? 'off' : 'on'],
+      ['Size', `${s.cpus} CPU, ${s.memory_mb} MB${s.shm_mb ? ', shm ' + s.shm_mb + ' MB' : ''}${s.gpu ? ', GPU ' + s.gpu : ''}`], ['Network', s.network === true ? 'on' : 'off'],
       ['Time limit', s.keep ? (s.hours + ' h (workspace)') : (s.minutes + ' min')], ['Packages', (s.packages || []).join(' ')], ['Repo', s.repo ? `${s.repo}@${s.ref}${s.dir ? ' /' + s.dir : ''}` : ''],
       ['Started', r.started ? new Date(r.started * 1000).toLocaleString() : ''], ['Took', dur(r.started, r.finished)], ['Peak', r.peak_memory_mb ? `${r.peak_memory_mb} MB, ${r.peak_cores} cores` : ''],
       ['Expires', r.expires ? new Date(r.expires * 1000).toLocaleString() : ''], ['GPU worker', r.gpu_reason || ''], ['Retry of', r.retry_of || ''], ['Tried again as', r.retried_as && r.retried_as !== '(starting)' ? r.retried_as : ''], ['Command', s.command || '']].filter(x => x[1]);

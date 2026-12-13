@@ -53,7 +53,7 @@ WORKSHOP_LIMITS_TITAN=cpus=1,memory_mb=1024,minutes=10,runs=1,network=off,backen
 | `workspaces` | 0 | workspaces at once (0 = jobs only) |
 | `hours` | 8 if workspaces | longest workspace |
 | `images` | `*` | image globs, `\|`-separated; `*` matches slashes too |
-| `network` | on | `off` makes it run with no network at all |
+| `network` | on | whether its requests may turn the network on (`network: true`). Runs have no network unless the request asks; `off` means it never may |
 | `backends` | `local\|forge` | where its runs may go |
 | `ports` | off | `on` lets its workspaces serve `ports` (reached only through the port proxy, with its own key). Works with `network=off` |
 

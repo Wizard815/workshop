@@ -45,8 +45,9 @@ type Spec struct {
 	StartAt int64 `json:"start_at,omitempty" yaml:"-"`
 }
 
-// HasNetwork is the network switch with its default (on).
-func (s Spec) HasNetwork() bool { return s.Network == nil || *s.Network }
+// HasNetwork is the network switch with its default (off): a run gets a
+// network only when the request asks for it (and the caller may have one).
+func (s Spec) HasNetwork() bool { return s.Network != nil && *s.Network }
 
 // merge fills empty fields of s from preset p.
 func (s Spec) merge(p Spec) Spec {
@@ -243,6 +244,9 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 			return fmt.Errorf("package %q: only package names (letters, digits, . + _ : = @ ~ / -)", p)
 		}
 	}
+	if len(s.Packages) > 0 && !s.HasNetwork() {
+		return fmt.Errorf("packages are downloaded, so they need network: true (runs have no network unless they ask)")
+	}
 	if len(s.Packages) > 200 {
 		return fmt.Errorf("%d packages: 200 at most", len(s.Packages))
 	}
@@ -337,7 +341,7 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 		return fmt.Errorf("%s may not use image %s (allowed: %s)", c.Name, s.Image, strings.Join(l.Images, ", "))
 	}
 	if s.HasNetwork() && !l.Network {
-		return fmt.Errorf("%s runs without network: set network: false", c.Name)
+		return fmt.Errorf("%s may not turn the network on (network=on in WORKSHOP_LIMITS_%s): leave network out or set it false", c.Name, strings.ToUpper(c.Name))
 	}
 	if s.Keep {
 		if l.Workspaces <= 0 {

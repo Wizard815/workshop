@@ -50,8 +50,9 @@ curl -H "Authorization: Bearer $KEY" http://workshop:8175/api/runs -d '{
 
 ## What goes wrong
 
-- **"network on" can reach your LAN.** There is no egress filter yet. Give
-  apps that don't need the internet `network=off`.
+- **Runs have no network unless they ask** (`network: true`). "Network on"
+  can reach your LAN: there is no egress filter yet, so give apps that never
+  need the internet `network=off` in their limits.
 - **Images without curl or wget** need the network on a Forgejo runner, to
   install curl before the job can fetch its files.
 - **Rootless Docker limits** need cgroup v2 delegation on the host. Check

@@ -11,7 +11,7 @@ Same fields everywhere (`POST /api/runs`, MCP `run_job`, gateway `job`'s `spec`)
 {"test": "smoke", "title": "…", "image": "debian:bookworm-slim", "cpus": 2, "memory_mb": 2048,
  "shm_mb": 1024, "gpu": "", "packages": ["curl"], "setup": "pip install -r req.txt",
  "command": "make test", "env": {"MODE": "fast"}, "repo": "wizard/app", "ref": "main", "dir": "",
- "files": {"in.txt": "text"}, "files_b64": {"pic.heic": "…"}, "minutes": 15, "network": false,
+ "files": {"in.txt": "text"}, "files_b64": {"pic.heic": "…"}, "minutes": 15, "network": false (the default; true turns it on),
  "backend": "auto", "keep": false, "hours": 8, "session": "", "wait": 120,
  "hold": false, "start_at": 0}
 ```
@@ -22,6 +22,11 @@ ahead) holds it until that time, then sends it; a time already past sends it
 now. Both at once: it waits for the release. A held run counts toward the
 caller's `runs` limit, and can be cancelled. The gateway's `job` refuses
 both (it runs jobs now).
+
+**Network is off unless the request says `network: true`** (and the caller's
+limits allow it). A run with no network has only loopback inside. Packages
+and Forgejo jobs need the network, so they need `network: true`; a request
+that leaves it out runs on Workshop's own Docker.
 
 `ports: [7070, 6080]` (workspaces only, at most 4, 1024 to 65535, and
 `ports=on` in the caller's limits): the caller reaches those ports through

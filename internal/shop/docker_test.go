@@ -156,7 +156,7 @@ func TestRunner_ForgeScriptInDocker(t *testing.T) {
 	defer srv.Close()
 	s.cfg.PublicURL = "http://" + ln.Addr().String()
 	owner, _ := s.Caller(ownerKey)
-	r, err := s.Submit(context.Background(), owner, Spec{Test: "smoke", Image: img, Backend: "forge",
+	r, err := s.Submit(context.Background(), owner, Spec{Test: "smoke", Image: img, Backend: "forge", Network: netOn(),
 		Command: "./check.sh && echo made > $WORKSHOP_OUT/made.txt && exit 4"})
 	if err != nil {
 		t.Fatal(err)

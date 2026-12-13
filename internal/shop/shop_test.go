@@ -232,7 +232,7 @@ func TestShop_RateAndConcurrencyLimits(t *testing.T) {
 	cfg.Callers[1].Limits = lim(t, "cpus=1,memory_mb=1024,minutes=5,runs=2,per_hour=3,network=on")
 	s := newShop(t, cfg, nil)
 	faith, _ := s.Caller(faithKey)
-	sp := Spec{Command: "true", Image: "alpine:3.20"}
+	sp := Spec{Command: "true", Image: "alpine:3.20", Network: netOn()}
 	for i := 0; i < 2; i++ {
 		if _, err := s.Submit(context.Background(), faith, sp); err != nil {
 			t.Fatal(err)
@@ -333,7 +333,7 @@ func TestRunner_ForgeRoundTrip(t *testing.T) {
 	s.cfg.PublicURL = srv.URL
 
 	owner, _ := s.Caller(ownerKey)
-	r, err := s.Submit(context.Background(), owner, Spec{Test: "smoke", Env: map[string]string{"SECRET": "s3cret"}})
+	r, err := s.Submit(context.Background(), owner, Spec{Test: "smoke", Network: netOn(), Env: map[string]string{"SECRET": "s3cret"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestRunner_ForgeJobEndsWithoutReport(t *testing.T) {
 	ff := newFakeForge(t)
 	s := newShop(t, testConfig(t, ff), nil)
 	owner, _ := s.Caller(ownerKey)
-	r, err := s.Submit(context.Background(), owner, Spec{Command: "true", Backend: "forge"})
+	r, err := s.Submit(context.Background(), owner, Spec{Command: "true", Backend: "forge", Network: netOn()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +483,7 @@ func TestHTTP_KeysAndOwnership(t *testing.T) {
 	if resp, _ := do("GET", "/api/runs", "", ""); resp.StatusCode != 401 {
 		t.Fatalf("no key: %d", resp.StatusCode)
 	}
-	resp, m := do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20"}`)
+	resp, m := do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20", "network": true}`)
 	if resp.StatusCode != 200 {
 		t.Fatalf("titan run: %d %v", resp.StatusCode, m)
 	}
@@ -546,7 +546,7 @@ func TestGateway_JobOverRunGateway(t *testing.T) {
 	if _, err := cl.Start(ctx, gateway.Request{Op: "job", Args: map[string]string{"command": "true", "cpus": "3"}}, ""); err == nil {
 		t.Fatal("titan got 3 CPUs over the gateway")
 	}
-	run, err := cl.Start(ctx, gateway.Request{Op: "job", Args: map[string]string{"command": "echo hi", "image": "alpine:3.20"}, Note: "try the new image"}, "idem-1")
+	run, err := cl.Start(ctx, gateway.Request{Op: "job", Args: map[string]string{"command": "echo hi", "image": "alpine:3.20", "network": "on"}, Note: "try the new image"}, "idem-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -689,7 +689,7 @@ func TestRunner_GPURetryAfterGPUError(t *testing.T) {
 		return got
 	}
 	bench := cfg.Callers[2]
-	r := fail(bench, Spec{Command: "python train.py", Image: "python:3.12"}, "RuntimeError: No CUDA GPUs are available\n")
+	r := fail(bench, Spec{Command: "python train.py", Image: "python:3.12", Network: netOn()}, "RuntimeError: No CUDA GPUs are available\n")
 	if r.RetriedAs == "" || r.RetriedAs == retryPending {
 		t.Fatalf("no retry: %+v", r)
 	}
@@ -708,14 +708,14 @@ func TestRunner_GPURetryAfterGPUError(t *testing.T) {
 		t.Fatalf("retried twice: %+v", n)
 	}
 	// Not for: an ordinary failure, gpu "none", or a caller without the GPU.
-	if r := fail(bench, Spec{Command: "false"}, "assert 1 == 2\n"); r.RetriedAs != "" {
+	if r := fail(bench, Spec{Command: "false", Network: netOn()}, "assert 1 == 2\n"); r.RetriedAs != "" {
 		t.Fatal("retried an ordinary failure")
 	}
-	if r := fail(bench, Spec{Command: "python x.py", GPU: "none"}, "No CUDA GPUs are available\n"); r.RetriedAs != "" {
+	if r := fail(bench, Spec{Command: "python x.py", GPU: "none", Network: netOn()}, "No CUDA GPUs are available\n"); r.RetriedAs != "" {
 		t.Fatal("retried a gpu none run")
 	}
 	nogpu := Caller{Name: "faith", Limits: lim(t, "cpus=1,memory_mb=1024,runs=3,network=on")}
-	if r := fail(nogpu, Spec{Command: "python x.py", Image: "alpine:3.20"}, "No CUDA GPUs are available\n"); r.RetriedAs != "" {
+	if r := fail(nogpu, Spec{Command: "python x.py", Image: "alpine:3.20", Network: netOn()}, "No CUDA GPUs are available\n"); r.RetriedAs != "" {
 		t.Fatal("retried for a caller with no GPU")
 	}
 }
@@ -730,7 +730,7 @@ func TestHTTP_HistoryDatabase(t *testing.T) {
 	one := 1
 	var ids []string
 	for i, msg := range []string{"token=abc123 assert failed in parser", "all good"} {
-		r, err := s.Submit(context.Background(), titan, Spec{Command: "make test-" + strconv.Itoa(i), Image: "alpine:3.20", Env: map[string]string{"K": "secret-env"}})
+		r, err := s.Submit(context.Background(), titan, Spec{Command: "make test-" + strconv.Itoa(i), Image: "alpine:3.20", Network: netOn(), Env: map[string]string{"K": "secret-env"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -825,7 +825,7 @@ func TestHTTP_HeldRuns(t *testing.T) {
 	dispatched := func() int { ff.mu.Lock(); defer ff.mu.Unlock(); return len(ff.dispatches) }
 
 	// Held: in the queue, not sent.
-	code, m := do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20", "hold": true}`)
+	code, m := do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20", "network": true, "hold": true}`)
 	if code != 200 || runOf(m)["state"] != Held || runOf(m)["hold"] != true {
 		t.Fatalf("held run: %d %v", code, m)
 	}
@@ -839,16 +839,16 @@ func TestHTTP_HeldRuns(t *testing.T) {
 	}
 	// Scheduled: waits for its time.
 	at := clock.Add(time.Hour).Unix()
-	code, m = do("POST", "/api/runs", titanKey, fmt.Sprintf(`{"command": "true", "image": "alpine:3.20", "start_at": %d}`, at))
+	code, m = do("POST", "/api/runs", titanKey, fmt.Sprintf(`{"command": "true", "image": "alpine:3.20", "network": true, "start_at": %d}`, at))
 	if code != 200 || runOf(m)["state"] != Held || runOf(m)["hold"] == true {
 		t.Fatalf("scheduled run: %d %v", code, m)
 	}
 	timed := runOf(m)["id"].(string)
 	// Held runs count toward the caller's limit of runs going.
-	if code, m = do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20", "hold": true}`); code != 400 {
+	if code, m = do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20", "network": true, "hold": true}`); code != 400 {
 		t.Fatalf("third run past runs=2: %d %v", code, m)
 	}
-	if code, _ = do("POST", "/api/runs", titanKey, fmt.Sprintf(`{"command": "true", "image": "alpine:3.20", "start_at": %d}`, clock.Add(40*24*time.Hour).Unix())); code != 400 {
+	if code, _ = do("POST", "/api/runs", titanKey, fmt.Sprintf(`{"command": "true", "image": "alpine:3.20", "network": true, "start_at": %d}`, clock.Add(40*24*time.Hour).Unix())); code != 400 {
 		t.Fatalf("start_at 40 days ahead: %d", code)
 	}
 	// Only the run's caller (or the owner) releases it; never the read key.
@@ -888,7 +888,7 @@ func TestHTTP_HeldRuns(t *testing.T) {
 		t.Fatalf("holding a sent run: %d", code)
 	}
 	// A held run can be cancelled and is no longer active.
-	code, m = do("POST", "/api/runs", ownerKey, `{"command": "true", "image": "alpine:3.20", "hold": true}`)
+	code, m = do("POST", "/api/runs", ownerKey, `{"command": "true", "image": "alpine:3.20", "network": true, "hold": true}`)
 	id := runOf(m)["id"].(string)
 	if code, m = do("POST", "/api/runs/"+id+"/cancel", ownerKey, ""); code != 200 || runOf(m)["state"] != Cancelled {
 		t.Fatalf("cancel held: %d %v", code, m)
@@ -980,7 +980,7 @@ func TestShop_Schedules(t *testing.T) {
 	step := func(d time.Duration) { mu.Lock(); clock = clock.Add(d); mu.Unlock() }
 	faith, _ := s.Caller(faithKey)
 	titan, _ := s.Caller(titanKey)
-	job := Spec{Command: "true", Image: "alpine:3.20", Title: "nightly"}
+	job := Spec{Command: "true", Image: "alpine:3.20", Title: "nightly", Network: netOn()}
 
 	bad := map[string]ScheduleIn{
 		"no when":     {Spec: job},
@@ -1198,3 +1198,37 @@ func TestRunner_RelayMustBeStatic(t *testing.T) {
 		t.Error("a script is not a static binary")
 	}
 }
+
+func TestShop_NetworkOffUnlessAsked(t *testing.T) {
+	cfg := testConfig(t, nil)
+	cfg.Callers = append(cfg.Callers, Caller{Name: "net", Hash: sha256.Sum256([]byte("net-key-0123456789abcdef0123456")), Limits: lim(t, "network=on")})
+	s := newShop(t, cfg, nil)
+	netc, _ := s.Caller("net-key-0123456789abcdef0123456")
+	titan, _ := s.Caller(titanKey)
+	on := true
+	base := Spec{Image: "alpine:3.20", CPUs: 1, MemoryMB: 256, Minutes: 5, Command: "true"}
+	if base.HasNetwork() {
+		t.Fatal("a request that says nothing has a network")
+	}
+	withNet := base
+	withNet.Network = &on
+	if err := withNet.check(netc, nil, 60); err != nil {
+		t.Fatalf("a caller allowed the network can turn it on: %v", err)
+	}
+	if err := withNet.check(titan, nil, 60); err == nil || !strings.Contains(err.Error(), "may not turn the network on") {
+		t.Fatalf("titan (network=off) turned it on: %v", err)
+	}
+	pk := base
+	pk.Packages = []string{"curl"}
+	if err := pk.check(netc, nil, 60); err == nil || !strings.Contains(err.Error(), "need network: true") {
+		t.Fatalf("packages with no network: %v", err)
+	}
+	pk.Network = &on
+	if err := pk.check(netc, nil, 60); err != nil {
+		t.Fatalf("packages with network: %v", err)
+	}
+}
+
+// netOn is network: true, for runs meant for Forgejo runners (they fetch
+// their files over the network; runs have none unless they ask).
+func netOn() *bool { t := true; return &t }

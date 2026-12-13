@@ -17,6 +17,8 @@ This is what each app's own thread asked for on 2026-12-12.
 
 ## Rules the apps asked for
 
+- **Network is off by default** for every run; a request turns it on with
+  `network: true`, only if the caller's limits allow it.
 - **Yes rules stay in the calling app.** A job with the network off and no
   GPU touches nothing in the house. With the network on, a GPU or a forge
   repo, the app asks its own Yes first. Workshop has no Yes of its own.
