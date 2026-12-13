@@ -82,6 +82,7 @@ func ConfigFromEnv(env []string) (Config, error) {
 		QueueWait:       dur("WORKSHOP_QUEUE_WAIT", 2*time.Hour),
 		IdlePause:       dur("WORKSHOP_IDLE_PAUSE", 10*time.Minute),
 		MaxInMB:         int64(num("WORKSHOP_MAX_IN_MB", 512)),
+		RelayBin:        get("WORKSHOP_RELAY_BIN", ""),
 		MaxOutMB:        int64(num("WORKSHOP_MAX_OUT_MB", 1024)),
 		KeepRuns:        int(num("WORKSHOP_KEEP_RUNS", 500)),
 	}

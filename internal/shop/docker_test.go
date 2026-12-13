@@ -1,10 +1,17 @@
 package shop
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -196,3 +203,145 @@ func TestRunner_ForgeScriptInDocker(t *testing.T) {
 		t.Fatalf("log:\n%s", l)
 	}
 }
+
+// TestRunner_WorkspacePortsInDocker reaches a port inside a real workspace
+// that has no network, through the exec relay (Workshop's own binary).
+func TestRunner_WorkspacePortsInDocker(t *testing.T) {
+	host := os.Getenv("WORKSHOP_TEST_DOCKER")
+	img := os.Getenv("WORKSHOP_TEST_IMAGE")
+	if host == "" || img == "" || !strings.HasPrefix(img, "alpine") {
+		t.Skip("set WORKSHOP_TEST_DOCKER and WORKSHOP_TEST_IMAGE=alpine:… (busybox httpd serves the port)")
+	}
+	dk, err := docker.New(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "workshop")
+	build := exec.Command("go", "build", "-o", bin, "../../cmd/workshop")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the relay: %v\n%s", err, out)
+	}
+	// A small server for inside the workspace: a file, and an upgraded
+	// connection that echoes (like noVNC's websocket).
+	appSrc := filepath.Join(t.TempDir(), "app.go")
+	if err := os.WriteFile(appSrc, []byte(portApp), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(t.TempDir(), "app")
+	build = exec.Command("go", "build", "-o", app, appSrc)
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the app: %v\n%s", err, out)
+	}
+	appBin, _ := os.ReadFile(app)
+	cfg := testConfig(t, nil)
+	cfg.DockerHost, cfg.BusyLoad, cfg.RelayBin = host, 0, bin
+	cfg.IdlePause = 2 * time.Second
+	s := newShop(t, cfg, dk)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Loop(ctx)
+	srv := httptest.NewServer((&Web{S: s}).Handler())
+	defer srv.Close()
+	owner, _ := s.Caller(ownerKey)
+	off := false
+	w, err := s.Submit(ctx, owner, Spec{Image: img, CPUs: 1, MemoryMB: 256, Network: &off, Keep: true, Hours: 1, Ports: []int{8080},
+		FilesB64: map[string]string{"app": base64.StdEncoding.EncodeToString(appBin)},
+		Setup:    "chmod +x /work/app && (/work/app &)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w = s.Wait(ctx, w.ID, 60*time.Second); w.State != Ready {
+		t.Fatalf("workspace: %s %s\n%s", w.State, w.Error, s.Tail(w.ID, 30))
+	}
+	get := func() (int, string) {
+		req, _ := http.NewRequest("GET", srv.URL+"/api/runs/"+w.ID+"/port/8080/hello.txt", nil)
+		req.Header.Set("Authorization", "Bearer "+ownerKey)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	for i := 0; i < 3; i++ { // the same relay connection is used again
+		if code, body := get(); code != 200 || body != "hello from inside" {
+			t.Fatalf("port: %d %q", code, body)
+		}
+	}
+	// A paused workspace wakes for its port.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		g, _ := s.Get(w.ID)
+		if g.State == Paused {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("never paused: %s", g.State)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if code, body := get(); code != 200 || body != "hello from inside" {
+		t.Fatalf("port after pause: %d %q", code, body)
+	}
+	// An upgraded connection goes both ways.
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "GET /api/runs/%s/port/8080/echo HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n", w.ID, ownerKey)
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != 101 {
+		t.Fatalf("upgrade: %v %v", resp, err)
+	}
+	fmt.Fprint(conn, "ping\n")
+	line, err := br.ReadString('\n')
+	if err != nil || line != "ping\n" {
+		t.Fatalf("echo %q %v", line, err)
+	}
+	if g, _ := s.Get(w.ID); g.NowMemoryMB <= 0 && g.PeakMemoryMB <= 0 {
+		t.Logf("no memory reading yet (%+v)", g)
+	}
+	_, _ = s.Cancel(w.ID, "done")
+}
+
+const portApp = `package main
+
+import (
+	"bufio"
+	"io"
+	"net/http"
+)
+
+func main() {
+	http.HandleFunc("/hello.txt", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			http.Error(w, "a key got through", 500)
+			return
+		}
+		io.WriteString(w, "hello from inside")
+	})
+	http.HandleFunc("/echo", func(w http.ResponseWriter, r *http.Request) {
+		c, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		rw.Flush()
+		br := bufio.NewReader(rw)
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil {
+				return
+			}
+			c.Write([]byte(line))
+		}
+	})
+	http.ListenAndServe("127.0.0.1:8080", nil)
+}
+`

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -73,8 +74,11 @@ type Run struct {
 
 	PeakMemoryMB float64 `json:"peak_memory_mb,omitempty"`
 	PeakCores    float64 `json:"peak_cores,omitempty"`
-	LogBytes     int64   `json:"log_bytes"`
-	OutBytes     int64   `json:"out_bytes,omitempty"`
+	// Last reading while it runs (every few seconds), for live charts.
+	NowCores    float64 `json:"now_cores,omitempty"`
+	NowMemoryMB float64 `json:"now_memory_mb,omitempty"`
+	LogBytes    int64   `json:"log_bytes"`
+	OutBytes    int64   `json:"out_bytes,omitempty"`
 
 	// Held runs: Hold waits for a release, StartAt for that time (unix).
 	Hold    bool  `json:"hold,omitempty"`
@@ -147,6 +151,9 @@ type Shop struct {
 	key   []byte
 	wg    sync.WaitGroup
 	quit  chan struct{}
+
+	// portDial replaces the exec relay in tests.
+	portDial func(ctx context.Context, r Run, port int) (net.Conn, error)
 
 	db      *store.Store // run history (history.db)
 	closeDB sync.Once
@@ -1226,6 +1233,12 @@ func (s *Shop) runLocal(id string) {
 		fail("couldn't copy the files in: " + err.Error())
 		return
 	}
+	if len(r.Spec.Ports) > 0 {
+		if err := s.putRelay(ctx, cid); err != nil {
+			fail("couldn't set up the workspace's ports: " + err.Error())
+			return
+		}
+	}
 	if err := s.dk.Start(ctx, cid); err != nil {
 		fail("couldn't start: " + err.Error())
 		return
@@ -1240,7 +1253,12 @@ func (s *Shop) runLocal(id string) {
 		_ = s.dk.Logs(context.Background(), cid, true, lw)
 		close(logsDone)
 	}()
-	go s.sample(ctx, id, cid)
+	// A workspace outlives this function, so its readings go on until it ends.
+	sctx := ctx
+	if r.Spec.Keep {
+		sctx = context.Background()
+	}
+	go s.sample(sctx, id, cid)
 	now := s.now()
 	s.set(id, func(x *Run) {
 		x.State = Running
@@ -1367,6 +1385,7 @@ func (s *Shop) sample(ctx context.Context, id, cid string) {
 		prev = u
 		mem := float64(u.MemBytes) / (1 << 20)
 		s.set(id, func(x *Run) {
+			x.NowCores, x.NowMemoryMB = float64(int(cores*100))/100, float64(int(mem*10))/10
 			if mem > x.PeakMemoryMB {
 				x.PeakMemoryMB = float64(int(mem*10)) / 10
 			}

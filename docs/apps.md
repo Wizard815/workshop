@@ -1,7 +1,7 @@
 # How the apps use Workshop
 
 Each app gets its own key and limits (docs/config.md). Names match the run
-gateway's: `titan`, `auto`, `overseer`, `faith_<person>`, `hermes`.
+gateway's: `titan`, `auto`, `overseer`, `faith_<person>`, `hermes`, `bmo`.
 This is what each app's own thread asked for on 2026-12-12.
 
 | App | Uses it for | How it calls | Suggested limits |
@@ -12,6 +12,7 @@ This is what each app's own thread asked for on 2026-12-12.
 | FAITH | convert files people send, small scripts for a family question | MCP connector, through `Agent.wrap` | per person; family: `cpus=1,memory_mb=1024,minutes=5,runs=1,per_hour=6,network=off,images=<convert images>` |
 | Hermes / Studio | agent workspaces; one more placement next to Studio's own sandboxes | MCP, `/api` | `cpus=4,memory_mb=8192,minutes=120,runs=3,workspaces=2,hours=48` |
 | benchboard | render videos (`render.mode: workshop`, later) | `/api` | `cpus=4,memory_mb=4096,minutes=60` with `shm_mb=1024` and network to the board |
+| B.M.O | its Godot test runs (`BMO_BACKEND=workshop`): a workspace from `bmo-runner:<godot>`, network off, ports 7070 (runner API) and 6080 (live view), its run id as `session`. B.M.O keeps its dashboard, steps, screenshots and FPS | `/api` (runs, files, exec, ports, cancel) | `cpus=4,memory_mb=8192,minutes=15,runs=3,workspaces=3,hours=1,schedules=0,images=bmo-runner:*,network=off,backends=local` (`hours` at least `BMO_MAX_LIFE`) |
 | Radio Tower | posts a run's `summary` and `link`; starts nothing | none | no key |
 
 ## Rules the apps asked for

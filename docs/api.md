@@ -16,6 +16,14 @@ Same fields everywhere (`POST /api/runs`, MCP `run_job`, gateway `job`'s `spec`)
  "hold": false, "start_at": 0}
 ```
 
+`ports` (workspaces only, up to 4): ports inside the workspace its caller
+can reach at `/api/runs/{id}/port/{port}/…`, HTTP and websockets. Workshop
+gets there through an exec stream (its own static binary, copied in as
+`/work/.workshop/relay`), not a network, so it works with `network: false`.
+It is no more than exec already allows. Workshop's key and cookies are
+taken off before the request goes in. B.M.O uses it for its runner API and
+the noVNC live view.
+
 `hold: true` puts the run in the queue as `held`: it isn't sent until
 `POST /api/runs/{id}/release`. `start_at` (unix seconds, at most 31 days
 ahead) holds it until that time, then sends it; a time already past sends it
@@ -46,6 +54,7 @@ once more on the GPU worker if a CPU job fails with a GPU error (see
 | `POST /api/runs/{id}/release` | send a held run now (409 if it isn't held) |
 | `POST /api/runs/{id}/hold` | take a local run still waiting for room out of line until released (409 once it started or went to Forgejo) |
 | `POST /api/runs/{id}/exec` | `{"command", "timeout_seconds"}` → `{exit_code, output}` (workspaces) |
+| `ANY /api/runs/{id}/port/{port}/{path}` | a workspace's listed port (owner of the run or the owner key; not the read key); wakes a paused workspace |
 | `PUT /api/runs/{id}/files?path=` / `GET …` | write or read a file under `/work` (workspaces) |
 | `GET /api/schedules` / `POST /api/schedules` | repeating jobs: a request plus `"at": "03:00"` (Workshop's time zone, `TZ`), with `"days": "mon,fri"` for some days only, or `"every": "6h"` (5m or more). Checked like a job when made; each run is checked again against the caller's limits when it starts; a turn is skipped while the last run still goes. `schedules=N` in a caller's limits (default 2) |
 | `POST /api/schedules/{id}/pause`, `/resume`, `/run`, `DELETE /api/schedules/{id}` | pause, resume (next time from now), run now (next time stays), delete (its runs stay in the history) |
@@ -53,6 +62,10 @@ once more on the GPU worker if a CPU job fails with a GPU error (see
 | `GET /api/history/{id}` | one run from the history, with the end of its log (not for the read key) |
 | `GET /api/stats?since=&caller=` | per caller: runs, states, GPU runs, GPU retries, CPU-minutes, average time |
 | `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered (the owner also gets every caller's limits and default sizes), your limits |
+
+Live runs carry `now_cores` and `now_memory_mb` (read every 3 s, workspaces
+too) next to `peak_cores` and `peak_memory_mb`. Listings also carry
+`session` and `ports`.
 
 A run has `summary` (one plain line, no hosts or paths) and `link`
 (`/runs/<id>`) for posting elsewhere.
@@ -85,4 +98,9 @@ with the same output. Workspaces aren't on the gateway: use `/api`.
 - Logs can hold secrets the job printed. `token=`, `key=`, `jt=`, `sig=`,
   `password=` and the like (in links or on their own) and job links are
   blanked before they're stored; anything else isn't.
+- A port only answers once the app inside listens on `127.0.0.1` or all
+  addresses; until then you get a 502 that says nothing answered.
+- If Workshop was built with cgo, the relay needs shared libraries and a
+  workspace with ports fails to start with a message saying so. The image
+  builds it static.
 - `wait` answers early if the client gives up; the run carries on.

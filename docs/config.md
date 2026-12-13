@@ -20,7 +20,8 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `WORKSHOP_DEFAULTS_<NAME>` | | a caller's own worker size: `cpus=0.5,memory_mb=512,image=...,minutes=5,gpu=p4\|none`. Must fit its limits |
 | `WORKSHOP_DATA` (files) | | `runs/<id>/` per run (run.json, output.log, out.tar.gz; the newest `WORKSHOP_KEEP_RUNS`) and `history.db` (SQLite: every run, plus the last 400 log lines; rebuilt from the folders if lost) |
 | `WORKSHOP_MAX_MINUTES` | `360` | longest job for anyone |
-| `WORKSHOP_IDLE_PAUSE` | `10m` | a quiet workspace is paused after this |
+| `WORKSHOP_IDLE_PAUSE` | `10m` | a quiet workspace is paused after this (a port request counts as use) |
+| `WORKSHOP_RELAY_BIN` | Workshop itself | static binary copied into workspaces with `ports` as the relay |
 | `WORKSHOP_QUEUE_WAIT` | `2h` | how long a Forgejo job may wait for a runner |
 | `WORKSHOP_MAX_IN_MB`, `WORKSHOP_MAX_OUT_MB` | `512`, `1024` | files into a run (repo + files), and `/work/out` back |
 | `WORKSHOP_KEEP_RUNS` | `500` | finished runs kept on disk |

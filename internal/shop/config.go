@@ -57,6 +57,7 @@ type Config struct {
 	MaxInMB     int64         // repo + files sent into a run
 	MaxOutMB    int64         // /work/out brought back
 	KeepRuns    int           // finished runs kept on disk
+	RelayBin    string        // the binary copied into workspaces with ports ("" = Workshop's own)
 }
 
 // ParseLimits reads "cpus=2,memory_mb=4096,gpus=mi50|p4,runs=2,minutes=30,

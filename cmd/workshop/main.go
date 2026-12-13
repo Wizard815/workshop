@@ -19,6 +19,14 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "relay" {
+		// Inside a workspace: the port proxy's end (see internal/shop/ports.go).
+		if err := shop.Relay(os.Args[2], os.Stdin, os.Stdout); err != nil {
+			os.Stderr.WriteString(err.Error() + "\n")
+			os.Exit(1)
+		}
+		return
+	}
 	cfg, err := shop.ConfigFromEnv(os.Environ())
 	if err != nil {
 		log.Fatalf("workshop can't start:\n%v", err)

@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1054,5 +1056,132 @@ func TestShop_Schedules(t *testing.T) {
 	}
 	if err := s.DeleteSchedule(faith, x.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// pipeListener hands net.Pipe ends to an http.Server, standing in for the
+// exec relay into a workspace.
+type pipeListener struct {
+	ch   chan net.Conn
+	once sync.Once
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	c, ok := <-l.ch
+	if !ok {
+		return nil, net.ErrClosed
+	}
+	return c, nil
+}
+func (l *pipeListener) Close() error {
+	l.once.Do(func() { close(l.ch) })
+	return nil
+}
+func (l *pipeListener) Addr() net.Addr { return portAddr("pipe") }
+
+func TestHTTP_WorkspacePortsOwnerOnly(t *testing.T) {
+	s := newShop(t, testConfig(t, nil), nil)
+	pl := &pipeListener{ch: make(chan net.Conn)}
+	inside := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "path=%s query=%s auth=%q cookie=%q prefix=%s", r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), r.Header.Get("Cookie"), r.Header.Get("X-Forwarded-Prefix"))
+	})}
+	go inside.Serve(pl)
+	t.Cleanup(func() { inside.Close() })
+	dials := 0
+	s.portDial = func(ctx context.Context, r Run, port int) (net.Conn, error) {
+		dials++
+		a, b := net.Pipe()
+		pl.ch <- b
+		return a, nil
+	}
+	now := unix(time.Now())
+	add := func(id, caller, kind, state string, ports []int) {
+		s.mu.Lock()
+		s.runs[id] = &Run{ID: id, Caller: caller, Kind: kind, State: state, Container: "c-" + id, Created: now, Spec: Spec{Keep: kind == "workspace", Ports: ports}}
+		s.mu.Unlock()
+	}
+	add("ws1", "titan", "workspace", Ready, []int{7070})
+	add("job1", "titan", "job", Running, nil)
+	add("ws2", "titan", "workspace", Ended, []int{7070})
+	srv := httptest.NewServer((&Web{S: s}).Handler())
+	defer srv.Close()
+	call := func(key, path string) (int, string, http.Header) {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Cookie", "workshop_session=nope")
+		resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b), resp.Header
+	}
+	code, body, h := call(titanKey, "/api/runs/ws1/port/7070/logs?after=3")
+	if code != 200 || body != `path=/logs query=after=3 auth="" cookie="" prefix=/api/runs/ws1/port/7070` {
+		t.Fatalf("own workspace: %d %s", code, body)
+	}
+	if h.Get("X-Frame-Options") != "" {
+		t.Fatal("the port's answer keeps Workshop's frame ban")
+	}
+	if code, _, _ := call(ownerKey, "/api/runs/ws1/port/7070/"); code != 200 {
+		t.Fatalf("owner: %d", code)
+	}
+	if code, _, h := call(titanKey, "/api/runs/ws1/port/7070"); code != 307 || h.Get("Location") != "/api/runs/ws1/port/7070/" {
+		t.Fatalf("no slash: %d %s", code, h.Get("Location"))
+	}
+	before := dials
+	for name, c := range map[string]struct {
+		key, path string
+		code      int
+	}{
+		"other caller": {faithKey, "/api/runs/ws1/port/7070/", 404},
+		"read key":     {readKey, "/api/runs/ws1/port/7070/", 403},
+		"no key":       {"", "/api/runs/ws1/port/7070/", 401},
+		"other port":   {titanKey, "/api/runs/ws1/port/22/", 404},
+		"a job":        {titanKey, "/api/runs/job1/port/7070/", 404},
+		"ended":        {titanKey, "/api/runs/ws2/port/7070/", 409},
+	} {
+		if code, body, _ := call(c.key, c.path); code != c.code {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+	}
+	if dials != before {
+		t.Fatal("a refused request still opened the port")
+	}
+	// Ports are for workspaces only, a few at most.
+	off := false
+	for name, sp := range map[string]Spec{
+		"job":   {Image: "alpine:3.20", Command: "true", Network: &off, Ports: []int{80}},
+		"many":  {Image: "alpine:3.20", Keep: true, Network: &off, Ports: []int{1, 2, 3, 4, 5}},
+		"twice": {Image: "alpine:3.20", Keep: true, Network: &off, Ports: []int{80, 80}},
+		"zero":  {Image: "alpine:3.20", Keep: true, Network: &off, Ports: []int{0}},
+	} {
+		if err := checkPorts(sp); err == nil {
+			t.Errorf("%s: allowed", name)
+		}
+	}
+}
+
+func TestRunner_RelayMustBeStatic(t *testing.T) {
+	dir := t.TempDir()
+	for name, env := range map[string]string{"static": "0", "dynamic": "1"} {
+		out := filepath.Join(dir, name)
+		cmd := exec.Command("go", "build", "-o", out, "../../cmd/workshop")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED="+env)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			if name == "dynamic" {
+				t.Logf("no cgo here (%v), skipping the dynamic build", err)
+				continue
+			}
+			t.Fatalf("%v\n%s", err, b)
+		}
+		b, _ := os.ReadFile(out)
+		if got := static(b); got != (name == "static") {
+			t.Errorf("%s build: static = %v", name, got)
+		}
+	}
+	if static([]byte("#!/bin/sh\n")) {
+		t.Error("a script is not a static binary")
 	}
 }

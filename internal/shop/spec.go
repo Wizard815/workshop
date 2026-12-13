@@ -34,6 +34,8 @@ type Spec struct {
 	Backend  string            `json:"backend,omitempty" yaml:"backend"`
 	Keep     bool              `json:"keep,omitempty" yaml:"keep"`
 	Hours    float64           `json:"hours,omitempty" yaml:"hours"`
+	// Ports a workspace's caller may reach through /api/runs/{id}/port/{port}/.
+	Ports []int `json:"ports,omitempty" yaml:"ports"`
 
 	// Held in the queue: Hold waits for a release (POST /api/runs/{id}/release),
 	// StartAt (unix seconds) waits for that time. Neither is kept in the run's spec.
@@ -123,6 +125,9 @@ func (s Spec) merge(p Spec) Spec {
 	}
 	if s.Hours == 0 {
 		s.Hours = p.Hours
+	}
+	if len(s.Ports) == 0 {
+		s.Ports = p.Ports
 	}
 	return s
 }
@@ -284,6 +289,9 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 	}
 	if s.Minutes <= 0 || s.Minutes > maxMinutes {
 		return fmt.Errorf("minutes %d: between 1 and %d", s.Minutes, maxMinutes)
+	}
+	if err := checkPorts(s); err != nil {
+		return err
 	}
 	if s.Keep && (s.Hours <= 0 || s.Hours > 24*14) {
 		return fmt.Errorf("hours %v: a workspace lives between a few minutes and 14 days", s.Hours)
