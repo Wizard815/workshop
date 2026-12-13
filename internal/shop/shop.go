@@ -35,6 +35,7 @@ import (
 
 // Run states.
 const (
+	Held      = "held"      // in the queue but not sent: waits for a release or its start time
 	Queued    = "queued"    // waiting for room on Workshop's Docker
 	Starting  = "starting"  // pulling the image, copying files
 	Waiting   = "waiting"   // sent to Forgejo, waiting for a runner
@@ -75,6 +76,10 @@ type Run struct {
 	LogBytes     int64   `json:"log_bytes"`
 	OutBytes     int64   `json:"out_bytes,omitempty"`
 
+	// Held runs: Hold waits for a release, StartAt for that time (unix).
+	Hold    bool  `json:"hold,omitempty"`
+	StartAt int64 `json:"start_at,omitempty"`
+
 	LastUsed int64 `json:"last_used,omitempty"` // workspaces
 	Expires  int64 `json:"expires,omitempty"`
 
@@ -94,7 +99,7 @@ type Run struct {
 // Active reports whether the run still holds (or waits for) a container.
 func (r *Run) Active() bool {
 	switch r.State {
-	case Queued, Starting, Waiting, Running, Ready, Paused:
+	case Held, Queued, Starting, Waiting, Running, Ready, Paused:
 		return true
 	}
 	return false
@@ -329,7 +334,7 @@ const maxLog = 64 << 20
 
 // Logs can carry one-off links; their keys never go to disk.
 var (
-	reSecretQuery = regexp.MustCompile(`(?i)([?&](?:jt|token|key|sig|secret|password|access_token|api_key)=)[^&\s"'<>]+`)
+	reSecretQuery = regexp.MustCompile(`(?i)((?:^|[?&\s"'])(?:jt|token|key|sig|secret|password|access_token|api_key)=)[^&\s"'<>]+`)
 	reJobPath     = regexp.MustCompile(`(/job/[A-Za-z0-9-]+/)[a-f0-9]{16,}`)
 )
 
@@ -676,6 +681,14 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 		}
 		sp = sp.merge(p)
 	}
+	hold, startAt := sp.Hold, sp.StartAt
+	sp.Hold, sp.StartAt = false, 0
+	if startAt != 0 && startAt <= unix(s.now()) {
+		startAt = 0 // a time already past: send it now
+	}
+	if startAt > unix(s.now().Add(maxHoldAhead)) {
+		return Run{}, fmt.Errorf("start_at is more than %d days ahead: pick a nearer time", int(maxHoldAhead.Hours()/24))
+	}
 	autoGPU := sp.GPU == "" || sp.GPU == "auto"
 	autoSize := sp.CPUs == 0 && sp.MemoryMB == 0
 	sp, why := s.sizeFor(c, sp)
@@ -697,6 +710,10 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 		AutoGPU: autoGPU, AutoSize: autoSize, RetryOf: retryOf, GPUReason: gpuWhy}
 	if sp.Keep {
 		r.Kind = "workspace"
+	}
+	if hold || startAt > 0 {
+		r.State, r.Hold, r.StartAt = Held, hold, startAt
+		r.Note = heldNote(r)
 	}
 	s.mu.Lock()
 	if sp.Session != "" {
@@ -752,6 +769,10 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 		map[bool]string{true: ", GPU " + sp.GPU, false: ""}[sp.GPU != ""]))
 	if gpuWhy != "" {
 		s.appendLog(r.ID, "== workshop: "+gpuWhy+"\n")
+	}
+	if r.State == Held {
+		s.appendLog(r.ID, "== workshop: "+r.Note+"\n")
+		return v, nil
 	}
 	if backend == "forge" {
 		s.goBG(func() { s.runForge(r.ID) })
@@ -890,6 +911,7 @@ func (s *Shop) Loop(ctx context.Context) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for {
+		s.releaseDue()
 		s.schedule()
 		s.tend()
 		select {
@@ -1025,6 +1047,8 @@ func (s *Shop) Recover(ctx context.Context) {
 	s.mu.Unlock()
 	for _, r := range live {
 		switch {
+		case r.State == Held:
+			// still held: a release or its start time sends it
 		case r.Backend == "forge" && r.State == Waiting || r.Backend == "forge" && r.State == Running:
 			id := r.ID
 			s.goBG(func() { s.watchForge(id) })
@@ -1625,3 +1649,93 @@ func (s *Shop) Tail(id string, lines int) string {
 }
 
 func init() { log.SetFlags(log.LstdFlags) }
+
+// maxHoldAhead is how far ahead start_at may be.
+const maxHoldAhead = 31 * 24 * time.Hour
+
+func heldNote(r *Run) string {
+	switch {
+	case r.Hold && r.StartAt > 0:
+		return "held: waits for a release (it was set for " + time.Unix(r.StartAt, 0).UTC().Format("2006-01-02 15:04 UTC") + ")"
+	case r.Hold:
+		return "held: waits for a release"
+	default:
+		return "held: starts at " + time.Unix(r.StartAt, 0).UTC().Format("2006-01-02 15:04 UTC")
+	}
+}
+
+// Release sends a held run now.
+func (s *Shop) Release(id, who string) (Run, error) {
+	s.mu.Lock()
+	r, ok := s.runs[id]
+	if !ok {
+		s.mu.Unlock()
+		return Run{}, errors.New("no such run")
+	}
+	if r.State != Held {
+		v := r.view()
+		s.mu.Unlock()
+		return v, fmt.Errorf("run %s is %s, not held", id, v.State)
+	}
+	s.releaseLocked(r)
+	v := r.view()
+	s.mu.Unlock()
+	s.send(v, "released by "+who)
+	return v, nil
+}
+
+// releaseLocked moves a held run to the queue; call with s.mu held, then send.
+func (s *Shop) releaseLocked(r *Run) {
+	r.State, r.Hold, r.Note = Queued, false, ""
+	s.save(r)
+}
+
+// send starts a run that just joined the queue (call without s.mu).
+func (s *Shop) send(r Run, why string) {
+	s.appendLog(r.ID, "== workshop: "+why+"\n")
+	if r.Backend == "forge" {
+		s.goBG(func() { s.runForge(r.ID) })
+	} else {
+		s.kick()
+	}
+}
+
+// Hold takes a queued run out of line until it is released. Only runs that
+// haven't started yet (local runs waiting for room) can be held.
+func (s *Shop) Hold(id, who string) (Run, error) {
+	s.mu.Lock()
+	r, ok := s.runs[id]
+	if !ok {
+		s.mu.Unlock()
+		return Run{}, errors.New("no such run")
+	}
+	if r.State != Held && (r.State != Queued || r.Backend != "local") {
+		v := r.view()
+		s.mu.Unlock()
+		return v, fmt.Errorf("run %s is %s on %s: only a local run still waiting in the queue can be held", id, v.State, v.Backend)
+	}
+	r.State, r.Hold = Held, true
+	r.Note = heldNote(r)
+	s.save(r)
+	v := r.view()
+	s.mu.Unlock()
+	s.appendLog(id, "== workshop: held by "+who+"\n")
+	return v, nil
+}
+
+// releaseDue sends held runs whose start time has come.
+func (s *Shop) releaseDue() {
+	now := unix(s.now())
+	var due []Run
+	s.mu.Lock()
+	for _, r := range s.runs {
+		if r.State == Held && !r.Hold && r.StartAt > 0 && r.StartAt <= now {
+			s.releaseLocked(r)
+			due = append(due, r.view())
+		}
+	}
+	s.mu.Unlock()
+	for _, r := range due {
+		s.send(r, "its start time came")
+	}
+}

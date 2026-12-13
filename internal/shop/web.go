@@ -282,6 +282,25 @@ func (w *Web) Handler() http.Handler {
 		}
 		writeJSON(rw, w.S.detail(run))
 	}))
+	for _, act := range []string{"release", "hold"} {
+		act := act
+		mux.HandleFunc("POST /api/runs/{id}/"+act, w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+			run, ok := w.run(rw, r, c, read)
+			if !ok {
+				return
+			}
+			do := w.S.Release
+			if act == "hold" {
+				do = w.S.Hold
+			}
+			run, err := do(run.ID, c.Name)
+			if err != nil {
+				fail(rw, 409, err.Error())
+				return
+			}
+			writeJSON(rw, w.S.detail(run))
+		}))
+	}
 	mux.HandleFunc("POST /api/runs/{id}/exec", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		run, ok := w.run(rw, r, c, read)
 		if !ok {

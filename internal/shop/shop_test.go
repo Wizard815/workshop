@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -793,5 +794,137 @@ func TestHTTP_HistoryDatabase(t *testing.T) {
 	s2 := newShop(t, cfg, nil)
 	if rows, _ := s2.History(store.Query{}); len(rows) != 2 {
 		t.Fatalf("after restart: %d rows", len(rows))
+	}
+}
+
+func TestHTTP_HeldRuns(t *testing.T) {
+	ff := newFakeForge(t)
+	cfg := testConfig(t, ff)
+	cfg.Callers[0].Limits = lim(t, "cpus=1,memory_mb=1024,minutes=10,runs=2,network=on")
+	s := newShop(t, cfg, nil)
+	clock := time.Unix(1_800_000_000, 0)
+	var cmu sync.Mutex
+	s.now = func() time.Time { cmu.Lock(); defer cmu.Unlock(); return clock }
+	srv := httptest.NewServer((&Web{S: s}).Handler())
+	defer srv.Close()
+	do := func(method, path, key, body string) (int, map[string]any) {
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+	runOf := func(m map[string]any) map[string]any { r, _ := m["run"].(map[string]any); return r }
+	dispatched := func() int { ff.mu.Lock(); defer ff.mu.Unlock(); return len(ff.dispatches) }
+
+	// Held: in the queue, not sent.
+	code, m := do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20", "hold": true}`)
+	if code != 200 || runOf(m)["state"] != Held || runOf(m)["hold"] != true {
+		t.Fatalf("held run: %d %v", code, m)
+	}
+	held := runOf(m)["id"].(string)
+	if sp := runOf(m)["spec"].(map[string]any); sp["hold"] != nil {
+		t.Fatalf("hold stayed in the spec: %v", sp)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := dispatched(); n != 0 {
+		t.Fatalf("a held run was sent to Forgejo (%d dispatches)", n)
+	}
+	// Scheduled: waits for its time.
+	at := clock.Add(time.Hour).Unix()
+	code, m = do("POST", "/api/runs", titanKey, fmt.Sprintf(`{"command": "true", "image": "alpine:3.20", "start_at": %d}`, at))
+	if code != 200 || runOf(m)["state"] != Held || runOf(m)["hold"] == true {
+		t.Fatalf("scheduled run: %d %v", code, m)
+	}
+	timed := runOf(m)["id"].(string)
+	// Held runs count toward the caller's limit of runs going.
+	if code, m = do("POST", "/api/runs", titanKey, `{"command": "true", "image": "alpine:3.20", "hold": true}`); code != 400 {
+		t.Fatalf("third run past runs=2: %d %v", code, m)
+	}
+	if code, _ = do("POST", "/api/runs", titanKey, fmt.Sprintf(`{"command": "true", "image": "alpine:3.20", "start_at": %d}`, clock.Add(40*24*time.Hour).Unix())); code != 400 {
+		t.Fatalf("start_at 40 days ahead: %d", code)
+	}
+	// Only the run's caller (or the owner) releases it; never the read key.
+	if code, _ = do("POST", "/api/runs/"+held+"/release", faithKey, ""); code != 404 {
+		t.Fatalf("faith released titan's run: %d", code)
+	}
+	if code, _ = do("POST", "/api/runs/"+held+"/release", readKey, ""); code != 403 {
+		t.Fatalf("read key released a run: %d", code)
+	}
+	s.releaseDue()
+	if r, _ := s.Get(timed); r.State != Held {
+		t.Fatalf("released before its time: %s", r.State)
+	}
+	cmu.Lock()
+	clock = clock.Add(61 * time.Minute)
+	cmu.Unlock()
+	s.releaseDue()
+	if r, _ := s.Get(held); r.State != Held {
+		t.Fatalf("a run held for a release went at another run's time: %s", r.State)
+	}
+	code, m = do("POST", "/api/runs/"+held+"/release", titanKey, "")
+	if code != 200 {
+		t.Fatalf("release: %d %v", code, m)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for dispatched() < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := dispatched(); n != 2 {
+		t.Fatalf("want both runs sent once released, got %d dispatches", n)
+	}
+	if code, _ = do("POST", "/api/runs/"+held+"/release", titanKey, ""); code != 409 {
+		t.Fatalf("releasing a sent run: %d", code)
+	}
+	// A run already sent to Forgejo can't be held again.
+	if code, _ = do("POST", "/api/runs/"+held+"/hold", ownerKey, ""); code != 409 {
+		t.Fatalf("holding a sent run: %d", code)
+	}
+	// A held run can be cancelled and is no longer active.
+	code, m = do("POST", "/api/runs", ownerKey, `{"command": "true", "image": "alpine:3.20", "hold": true}`)
+	id := runOf(m)["id"].(string)
+	if code, m = do("POST", "/api/runs/"+id+"/cancel", ownerKey, ""); code != 200 || runOf(m)["state"] != Cancelled {
+		t.Fatalf("cancel held: %d %v", code, m)
+	}
+	// The gateway runs jobs now: no hold there.
+	if _, err := specFromArgs(map[string]string{"command": "true", "spec": `{"hold": true}`}); err == nil {
+		t.Fatal("gateway took a held job")
+	}
+}
+
+func TestShop_HoldQueuedLocalRun(t *testing.T) {
+	cfg := testConfig(t, nil)
+	cfg.DockerHost = "unix:///nonexistent.sock"
+	dk, _ := docker.New(cfg.DockerHost)
+	s := newShop(t, cfg, dk)
+	owner, _ := s.Caller(ownerKey)
+	// Not running the loop, so the run stays queued.
+	r, err := s.Submit(context.Background(), owner, Spec{Command: "true", Image: "alpine:3.20", Backend: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.State != Queued {
+		t.Fatalf("state %s", r.State)
+	}
+	if r, err = s.Hold(r.ID, "wizard"); err != nil || r.State != Held || !r.Hold {
+		t.Fatalf("hold: %v %+v", err, r)
+	}
+	if b := s.Budget(); b.Queued != 0 {
+		t.Fatalf("a held run counts as queued for room: %+v", b)
+	}
+	s.mu.Lock()
+	s.runs[r.ID].State = Held // and it survives a restart held
+	s.mu.Unlock()
+	s.Recover(context.Background())
+	if g, _ := s.Get(r.ID); g.State != Held {
+		t.Fatalf("after restart: %s", g.State)
+	}
+	if r, err = s.Release(r.ID, "wizard"); err != nil || r.State != Queued {
+		t.Fatalf("release: %v %+v", err, r)
 	}
 }

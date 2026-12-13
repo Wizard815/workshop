@@ -151,6 +151,9 @@ func specFromArgs(a map[string]string) (Spec, error) {
 		}
 	}
 	sp.Keep, sp.Session = false, ""
+	if sp.Hold || sp.StartAt != 0 {
+		return sp, gateway.BadArgs("the gateway runs jobs now: hold and start_at are for /api")
+	}
 	return sp, nil
 }
 

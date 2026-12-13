@@ -12,8 +12,16 @@ Same fields everywhere (`POST /api/runs`, MCP `run_job`, gateway `job`'s `spec`)
  "shm_mb": 1024, "gpu": "", "packages": ["curl"], "setup": "pip install -r req.txt",
  "command": "make test", "env": {"MODE": "fast"}, "repo": "wizard/app", "ref": "main", "dir": "",
  "files": {"in.txt": "text"}, "files_b64": {"pic.heic": "…"}, "minutes": 15, "network": false,
- "backend": "auto", "keep": false, "hours": 8, "session": "", "wait": 120}
+ "backend": "auto", "keep": false, "hours": 8, "session": "", "wait": 120,
+ "hold": false, "start_at": 0}
 ```
+
+`hold: true` puts the run in the queue as `held`: it isn't sent until
+`POST /api/runs/{id}/release`. `start_at` (unix seconds, at most 31 days
+ahead) holds it until that time, then sends it; a time already past sends it
+now. Both at once: it waits for the release. A held run counts toward the
+caller's `runs` limit, and can be cancelled. The gateway's `job` refuses
+both (it runs jobs now).
 
 Inside the container: `/work` (`/work/repo` with the repo), the command runs in
 the repo folder (or `/work`), `$WORKSHOP_OUT` = `/work/out` comes back as a
@@ -35,6 +43,8 @@ once more on the GPU worker if a CPU job fails with a GPU error (see
 | `GET /api/runs/{id}/log?offset=&max=` | the log (`X-Log-Size`); `?forge=1` the runner's own log |
 | `GET /api/runs/{id}/out` | `/work/out` as `.tar.gz` |
 | `POST /api/runs/{id}/cancel` | stop a job, close a workspace |
+| `POST /api/runs/{id}/release` | send a held run now (409 if it isn't held) |
+| `POST /api/runs/{id}/hold` | take a local run still waiting for room out of line until released (409 once it started or went to Forgejo) |
 | `POST /api/runs/{id}/exec` | `{"command", "timeout_seconds"}` → `{exit_code, output}` (workspaces) |
 | `PUT /api/runs/{id}/files?path=` / `GET …` | write or read a file under `/work` (workspaces) |
 | `GET /api/history?q=&log=&state=&kind=&gpu=&caller=&since=&until=&limit=&before=` | the history database: every run ever, newest first, kept after its folder is cleaned up. `log` searches the kept end of logs (not for the read key). Page with `before=<next_before>` |
@@ -70,6 +80,7 @@ with the same output. Workspaces aren't on the gateway: use `/api`.
 
 ## What goes wrong
 
-- Logs can hold secrets the job printed. Keys in links (`?token=`, `jt=`,
-  `sig=`, job links) are blanked before they're stored; anything else isn't.
+- Logs can hold secrets the job printed. `token=`, `key=`, `jt=`, `sig=`,
+  `password=` and the like (in links or on their own) and job links are
+  blanked before they're stored; anything else isn't.
 - `wait` answers early if the client gives up; the run carries on.

@@ -34,6 +34,11 @@ type Spec struct {
 	Backend  string            `json:"backend,omitempty" yaml:"backend"`
 	Keep     bool              `json:"keep,omitempty" yaml:"keep"`
 	Hours    float64           `json:"hours,omitempty" yaml:"hours"`
+
+	// Held in the queue: Hold waits for a release (POST /api/runs/{id}/release),
+	// StartAt (unix seconds) waits for that time. Neither is kept in the run's spec.
+	Hold    bool  `json:"hold,omitempty" yaml:"-"`
+	StartAt int64 `json:"start_at,omitempty" yaml:"-"`
 }
 
 // HasNetwork is the network switch with its default (on).

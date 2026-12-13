@@ -36,7 +36,7 @@ th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); 
 th { color:var(--muted); font-weight:500; font-size:12px; text-transform:uppercase; letter-spacing:.4px; }
 tr.click { cursor:pointer; } tr.click:hover td { background:color-mix(in srgb, var(--accent) 6%, transparent); }
 .badge { display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px; border:1px solid currentColor; white-space:nowrap; }
-.passed, .ready { color:var(--ok); } .failed, .error, .timeout { color:var(--bad); } .running, .starting, .waiting, .queued, .paused { color:var(--warn); } .cancelled, .ended { color:var(--muted); }
+.passed, .ready { color:var(--ok); } .failed, .error, .timeout { color:var(--bad); } .running, .starting, .waiting, .queued, .held, .paused { color:var(--warn); } .cancelled, .ended { color:var(--muted); }
 .muted { color:var(--muted); } .mono { font-family:var(--mono); font-size:13px; }
 pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); padding:12px; border-radius:8px; max-height:520px; overflow:auto; font:12.5px/1.45 var(--mono); white-space:pre-wrap; word-break:break-word; }
 .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:12px; }
@@ -106,7 +106,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
           <div class="meter" aria-hidden="true"><i id="budgetBar" style="width:0"></i></div>
         </div>
         <label>Caller<select id="filterCaller"><option value="">everyone</option></select></label>
-        <label>State<select id="filterState"><option value="">any</option><option value="active">going</option><option>passed</option><option>failed</option></select></label>
+        <label>State<select id="filterState"><option value="">any</option><option value="active">going</option><option>held</option><option>passed</option><option>failed</option></select></label>
       </div>
     </div>
     <div class="card" style="padding:4px 8px">
@@ -140,6 +140,8 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
     <div class="row" style="margin-bottom:12px"><a class="btn" href="/" id="back">← All runs</a><span style="flex:1"></span>
       <a class="btn hidden" id="outBtn">Download /work/out</a>
       <a class="btn hidden" id="forgeBtn" target="_blank" rel="noopener">Open in Forgejo</a>
+      <button class="hidden" id="releaseBtn">Release: send it now</button>
+      <button class="hidden" id="holdBtn">Hold in the queue</button>
       <button class="danger hidden" id="cancelBtn">Stop</button></div>
     <div class="card">
       <h2 style="margin:0 0 6px" id="dTitle"></h2>
@@ -174,7 +176,7 @@ async function api(path, opt = {}) {
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ago = t => { if (!t) return ''; const s = Math.max(0, Date.now() / 1000 - t); if (s < 60) return Math.round(s) + ' s ago'; if (s < 3600) return Math.round(s / 60) + ' min ago'; if (s < 86400) return Math.round(s / 3600) + ' h ago'; return new Date(t * 1000).toLocaleString(); };
 const dur = (a, b) => { if (!a) return ''; const s = (b || Date.now() / 1000) - a; return s < 60 ? Math.round(s) + ' s' : s < 3600 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h'; };
-const active = s => ['queued', 'starting', 'waiting', 'running', 'ready', 'paused'].includes(s);
+const active = s => ['held', 'queued', 'starting', 'waiting', 'running', 'ready', 'paused'].includes(s);
 
 async function boot() {
   me = await api('/api/me');
@@ -270,6 +272,8 @@ async function detail() {
     $('dKV').innerHTML = kv.map(([k, v]) => `<div>${esc(k)}</div><div class="mono" style="white-space:pre-wrap">${esc(v)}</div>`).join('');
     $('outBtn').classList.toggle('hidden', !r.out_bytes); $('outBtn').href = `/api/runs/${r.id}/out`;
     $('forgeBtn').classList.toggle('hidden', !r.forge_url); $('forgeBtn').href = r.forge_url || '#';
+    $('releaseBtn').classList.toggle('hidden', r.state !== 'held' || me.read_only);
+    $('holdBtn').classList.toggle('hidden', !(r.state === 'queued' && r.backend === 'local') || me.read_only);
     $('cancelBtn').classList.toggle('hidden', !active(r.state) || me.read_only); $('cancelBtn').textContent = r.kind === 'workspace' ? 'Close workspace' : 'Stop';
     $('execCard').classList.toggle('hidden', !(r.kind === 'workspace' && (r.state === 'ready' || r.state === 'paused')) || me.read_only);
     const log = await fetch(`/api/runs/${r.id}/log?offset=${logOff}`, { credentials: 'same-origin' });
@@ -278,6 +282,7 @@ async function detail() {
   } catch (e) { $('dSummary').textContent = 'Couldn\'t load this run: ' + e.message; }
 }
 $('cancelBtn').onclick = async () => { $('cancelBtn').disabled = true; try { await api(`/api/runs/${curId}/cancel`, { method: 'POST' }); } catch (e) { alertMsg(e); } $('cancelBtn').disabled = false; clearTimeout(timer); detail(); };
+for (const [b, act] of [['releaseBtn', 'release'], ['holdBtn', 'hold']]) $(b).onclick = async () => { $(b).disabled = true; try { await api(`/api/runs/${curId}/${act}`, { method: 'POST' }); } catch (e) { alertMsg(e); } $(b).disabled = false; clearTimeout(timer); detail(); };
 function alertMsg(e) { $('dSummary').insertAdjacentHTML('beforeend', ` <span class="err">${esc(e.message)}</span>`); }
 $('execForm').onsubmit = async e => {
   e.preventDefault(); const cmd = $('execCmd').value.trim(); if (!cmd) return;
