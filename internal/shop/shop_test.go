@@ -1056,3 +1056,116 @@ func TestShop_Schedules(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestShop_PortsNeedWorkspaceNetworkAndLimit(t *testing.T) {
+	cfg := testConfig(t, nil)
+	cfg.Callers = append(cfg.Callers,
+		Caller{Name: "bmo", Hash: sha256.Sum256([]byte("bmo-key-0123456789abcdef012345")), Limits: lim(t, "cpus=2,memory_mb=4096,runs=3,workspaces=3,hours=2,network=on,ports=on,images=bmo-runner:*")},
+		Caller{Name: "plain", Hash: sha256.Sum256([]byte("plain-key-0123456789abcdef0123")), Limits: lim(t, "cpus=2,memory_mb=4096,workspaces=1,network=on")})
+	s := newShop(t, cfg, nil)
+	ctx := context.Background()
+	bmo, _ := s.Caller("bmo-key-0123456789abcdef012345")
+	plain, _ := s.Caller("plain-key-0123456789abcdef0123")
+	on, off := true, false
+	ws := func(ports []int, net *bool) Spec {
+		return Spec{Image: "bmo-runner:4.7.2", CPUs: 1, MemoryMB: 1024, Keep: true, Hours: 1, Ports: ports, Network: net}
+	}
+	for _, c := range []struct {
+		name string
+		who  Caller
+		sp   Spec
+		want string
+	}{
+		{"a job", bmo, Spec{Image: "bmo-runner:4.7.2", Command: "true", Ports: []int{7070}, Network: &on}, "for workspaces"},
+		{"no network", bmo, ws([]int{7070}, &off), "need network"},
+		{"low port", bmo, ws([]int{80}, &on), "1024 to 65535"},
+		{"twice", bmo, ws([]int{7070, 7070}, &on), "each port once"},
+		{"too many", bmo, ws([]int{7070, 7071, 7072, 7073, 7074}, &on), "at most"},
+		{"not in its limits", plain, ws([]int{7070}, &on), "ports=on"},
+	} {
+		if _, err := s.Submit(ctx, c.who, c.sp); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+	sp := ws([]int{7070, 6080}, &on)
+	sp.Minutes = 10
+	if err := sp.check(bmo, nil, 120); err != nil {
+		t.Fatalf("bmo workspace with ports: %v", err)
+	}
+	if l := lim(t, "ports=on"); !l.Ports {
+		t.Fatal("ports=on not read")
+	}
+	if l := lim(t, ""); l.Ports {
+		t.Fatal("ports on by default")
+	}
+}
+
+func TestHTTP_PortProxy(t *testing.T) {
+	// The workspace's own server: it must never see the caller's key.
+	var gotAuth, gotCookie, gotPath string
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotCookie, gotPath = r.Header.Get("Authorization"), r.Header.Get("Cookie"), r.URL.RequestURI()
+		_, _ = w.Write([]byte("hello from the workspace"))
+	}))
+	defer app.Close()
+	_, appPort, _ := strings.Cut(strings.TrimPrefix(app.URL, "http://"), ":")
+
+	const bmoKey = "bmo-key-0123456789abcdef012345"
+	cfg := testConfig(t, nil)
+	cfg.PortHost = "127.0.0.1"
+	cfg.Callers = append(cfg.Callers, Caller{Name: "bmo", Hash: sha256.Sum256([]byte(bmoKey)), Limits: lim(t, "workspaces=2,hours=2,ports=on")})
+	s := newShop(t, cfg, nil)
+	now := unix(s.now())
+	s.mu.Lock()
+	s.runs["ws1"] = &Run{ID: "ws1", Caller: "bmo", Kind: "workspace", State: Ready, Spec: Spec{Keep: true, Ports: []int{7070}},
+		HostPorts: map[int]string{7070: appPort}, LastUsed: now - 100, Container: "c1"}
+	s.runs["job1"] = &Run{ID: "job1", Caller: "bmo", Kind: "job", State: Running}
+	s.mu.Unlock()
+	_ = os.MkdirAll(s.dir("ws1"), 0o700)
+	srv := httptest.NewServer((&Web{S: s}).Handler())
+	defer srv.Close()
+	get := func(path, key string) (int, string) {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		if key != "" {
+			req.Header.Set("Authorization", "Bearer "+key)
+		}
+		req.Header.Set("Cookie", "workshop_session=nope")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	code, body := get("/api/runs/ws1/port/7070/logs?after=5", bmoKey)
+	if code != 200 || body != "hello from the workspace" {
+		t.Fatalf("own workspace: %d %s", code, body)
+	}
+	if gotAuth != "" || gotCookie != "" || gotPath != "/logs?after=5" {
+		t.Fatalf("the workspace saw auth %q cookie %q path %q", gotAuth, gotCookie, gotPath)
+	}
+	if r, _ := s.get("ws1"); r.LastUsed < now {
+		t.Fatal("use through the proxy didn't count as use")
+	}
+	for _, c := range []struct {
+		path, key string
+		want      int
+	}{
+		{"/api/runs/ws1/port/7070/", "", 401},
+		{"/api/runs/ws1/port/7070/", readKey, 403},
+		{"/api/runs/ws1/port/7070/", titanKey, 404}, // someone else's workspace
+		{"/api/runs/ws1/port/6080/", bmoKey, 409},   // a port it didn't ask for
+		{"/api/runs/job1/port/7070/", bmoKey, 409},  // a job
+		{"/api/runs/ws1/port/7070/", ownerKey, 200},
+	} {
+		if code, body := get(c.path, c.key); code != c.want {
+			t.Errorf("%s with %q: %d %s, want %d", c.path, c.key, code, body, c.want)
+		}
+	}
+	// Once the workspace ends, its ports go.
+	s.end("ws1", Ended, "closed", nil)
+	if code, _ := get("/api/runs/ws1/port/7070/", bmoKey); code != 409 {
+		t.Fatalf("ended workspace still proxied: %d", code)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -73,8 +74,11 @@ type Run struct {
 
 	PeakMemoryMB float64 `json:"peak_memory_mb,omitempty"`
 	PeakCores    float64 `json:"peak_cores,omitempty"`
-	LogBytes     int64   `json:"log_bytes"`
-	OutBytes     int64   `json:"out_bytes,omitempty"`
+	// The last reading (every 3 s) while a local run goes.
+	CoresNow    float64 `json:"cores_now,omitempty"`
+	MemoryMBNow float64 `json:"memory_mb_now,omitempty"`
+	LogBytes    int64   `json:"log_bytes"`
+	OutBytes    int64   `json:"out_bytes,omitempty"`
 
 	// Held runs: Hold waits for a release, StartAt for that time (unix).
 	Hold    bool  `json:"hold,omitempty"`
@@ -94,6 +98,9 @@ type Run struct {
 
 	Container string `json:"container,omitempty"`
 	JT        string `json:"jt,omitempty"` // one-off key for the runner; never shown
+	// HostPorts maps a workspace's ports to where Docker published them.
+	// Not kept: a restart removes local containers anyway.
+	HostPorts map[int]string `json:"-"`
 }
 
 // Active reports whether the run still holds (or waits for) a container.
@@ -287,6 +294,7 @@ func (s *Shop) end(id, state, msg string, exit *int) bool {
 	s.mu.Lock()
 	if r := s.runs[id]; r != nil && r.Active() {
 		r.State, r.Finished, r.JT = state, unix(s.now()), ""
+		r.HostPorts, r.CoresNow, r.MemoryMBNow = nil, 0, 0
 		if retry != nil {
 			r.RetriedAs = retryPending
 		}
@@ -1198,6 +1206,14 @@ func (s *Shop) runLocal(id string) {
 	if !r.Spec.HasNetwork() {
 		spec.Network = "none"
 	}
+	for _, p := range r.Spec.Ports {
+		spec.Ports = append(spec.Ports, fmt.Sprintf("%d/tcp", p))
+	}
+	if len(spec.Ports) > 0 {
+		// Published only where Workshop itself reaches them; callers come
+		// in through /api/runs/{id}/port/{port}/ with their key.
+		spec.BindIP = s.cfg.PortHost
+	}
 	if r.Spec.GPU != "" {
 		g := s.cfg.GPUs[r.Spec.GPU]
 		spec.Devices = g.Devices
@@ -1230,6 +1246,24 @@ func (s *Shop) runLocal(id string) {
 		fail("couldn't start: " + err.Error())
 		return
 	}
+	if len(r.Spec.Ports) > 0 {
+		st, err := s.dk.Inspect(ctx, cid)
+		if err != nil {
+			fail("couldn't see the workspace's ports: " + err.Error())
+			return
+		}
+		hp := map[int]string{}
+		for _, p := range r.Spec.Ports {
+			if h := st.Ports[fmt.Sprintf("%d/tcp", p)]; h != "" {
+				hp[p] = h
+			}
+		}
+		if len(hp) != len(r.Spec.Ports) {
+			fail("Docker didn't publish every port the workspace asked for")
+			return
+		}
+		s.set(id, func(x *Run) { x.HostPorts = hp })
+	}
 	readyCh := make(chan struct{})
 	lw := &logWriter{s: s, id: id}
 	if r.Spec.Keep {
@@ -1240,7 +1274,12 @@ func (s *Shop) runLocal(id string) {
 		_ = s.dk.Logs(context.Background(), cid, true, lw)
 		close(logsDone)
 	}()
-	go s.sample(ctx, id, cid)
+	// A workspace outlives this function, so its readings go on until it ends.
+	sctx := ctx
+	if r.Spec.Keep {
+		sctx = context.Background()
+	}
+	go s.sample(sctx, id, cid)
 	now := s.now()
 	s.set(id, func(x *Run) {
 		x.State = Running
@@ -1367,6 +1406,7 @@ func (s *Shop) sample(ctx context.Context, id, cid string) {
 		prev = u
 		mem := float64(u.MemBytes) / (1 << 20)
 		s.set(id, func(x *Run) {
+			x.CoresNow, x.MemoryMBNow = float64(int(cores*100))/100, float64(int(mem*10))/10
 			if mem > x.PeakMemoryMB {
 				x.PeakMemoryMB = float64(int(mem*10)) / 10
 			}
@@ -1541,6 +1581,33 @@ func (s *Shop) Exec(ctx context.Context, id, command string, timeout time.Durati
 	}
 	s.appendLog(id, fmt.Sprintf("== workshop: exit %d\n", code))
 	return res, nil
+}
+
+// PortTarget is where one of a workspace's ports can be reached, for the
+// port proxy. It wakes a paused workspace, and use through the proxy keeps
+// it from being paused (marked at most every 15 s).
+func (s *Shop) PortTarget(ctx context.Context, id string, port int) (string, error) {
+	r, ok := s.get(id)
+	if !ok || r.Kind != "workspace" {
+		return "", errors.New("no such workspace")
+	}
+	if r.State != Ready && r.State != Paused {
+		return "", fmt.Errorf("the workspace is %s, not ready", r.State)
+	}
+	host := r.HostPorts[port]
+	if host == "" {
+		return "", fmt.Errorf("the workspace doesn't serve port %d (it asked for %v)", port, r.Spec.Ports)
+	}
+	now := unix(s.now())
+	if r.State == Paused {
+		if err := s.dk.Unpause(ctx, r.Container); err != nil {
+			return "", fmt.Errorf("couldn't wake the workspace: %w", err)
+		}
+		s.set(id, func(x *Run) { x.State, x.LastUsed = Ready, now })
+	} else if now-r.LastUsed >= 15 {
+		s.set(id, func(x *Run) { x.LastUsed = now })
+	}
+	return "http://" + net.JoinHostPort(s.cfg.PortHost, host), nil
 }
 
 // PutFile writes a file in a workspace under /work.

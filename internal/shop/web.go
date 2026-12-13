@@ -6,8 +6,11 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -88,6 +91,44 @@ func (w *Web) run(rw http.ResponseWriter, r *http.Request, c Caller, read bool) 
 		return Run{}, false
 	}
 	return run, true
+}
+
+// port passes a request (websockets too) to one of a workspace's ports.
+func (w *Web) port(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+	run, ok := w.run(rw, r, c, read)
+	if !ok {
+		return
+	}
+	port, err := strconv.Atoi(r.PathValue("port"))
+	if err != nil {
+		fail(rw, 404, "no such port")
+		return
+	}
+	target, err := w.S.PortTarget(r.Context(), run.ID, port)
+	if err != nil {
+		fail(rw, 409, err.Error())
+		return
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		fail(rw, 500, "bad port address")
+		return
+	}
+	rest := "/" + r.PathValue("rest")
+	p := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(u)
+			pr.Out.URL.Path, pr.Out.URL.RawPath = rest, ""
+			pr.Out.Host = u.Host
+			// The caller's key and the dashboard login stay with Workshop.
+			pr.Out.Header.Del("Authorization")
+			pr.Out.Header.Del("Cookie")
+		},
+		ErrorHandler: func(rw http.ResponseWriter, r *http.Request, err error) {
+			fail(rw, 502, fmt.Sprintf("the workspace didn't answer on port %d: is its server up yet?", port))
+		},
+	}
+	p.ServeHTTP(rw, r)
 }
 
 // Handler is every route.
@@ -315,6 +356,9 @@ func (w *Web) Handler() http.Handler {
 		rw.Header().Set("X-Log-Size", strconv.FormatInt(size, 10))
 		_, _ = rw.Write(b)
 	}))
+	// A workspace's own ports (an app's API, a browser view), for the caller
+	// that started it and the owner. The key never reaches the workspace.
+	mux.HandleFunc("/api/runs/{id}/port/{port}/{rest...}", w.need("act", w.port))
 	mux.HandleFunc("GET /api/runs/{id}/out", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		run, ok := w.run(rw, r, c, read)
 		if !ok {
@@ -481,7 +525,7 @@ func listed(r Run) map[string]any {
 		"image": r.Spec.Image, "gpu": r.Spec.GPU, "cpus": r.Spec.CPUs, "memory_mb": r.Spec.MemoryMB, "created": r.Created, "started": r.Started,
 		"finished": r.Finished, "exit_code": r.ExitCode, "peak_cores": r.PeakCores, "peak_memory_mb": r.PeakMemoryMB, "runner": r.Runner,
 		"summary": Summary(r), "link": "/runs/" + r.ID, "out_bytes": r.OutBytes, "note": r.Note, "error": r.Error,
-		"hold": r.Hold, "start_at": r.StartAt,
+		"hold": r.Hold, "start_at": r.StartAt, "ports": r.Spec.Ports, "cores_now": r.CoresNow, "memory_mb_now": r.MemoryMBNow,
 	}
 }
 

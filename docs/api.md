@@ -23,6 +23,14 @@ now. Both at once: it waits for the release. A held run counts toward the
 caller's `runs` limit, and can be cancelled. The gateway's `job` refuses
 both (it runs jobs now).
 
+`ports: [7070, 6080]` (workspaces only, at most 4, 1024 to 65535, needs
+`network: true` and `ports=on` in the caller's limits) publishes those ports
+on Workshop's own Docker. The caller reaches them through Workshop at
+`/api/runs/{id}/port/{port}/<path>` (HTTP and websockets) with its own key.
+Workshop drops the key and cookies before passing a request on, so the
+workspace never sees them. Use through the proxy keeps a workspace from being
+paused, and wakes a paused one. B.M.O runs its Godot tests this way.
+
 Inside the container: `/work` (`/work/repo` with the repo), the command runs in
 the repo folder (or `/work`), `$WORKSHOP_OUT` = `/work/out` comes back as a
 `.tar.gz`. `keep: true` makes a workspace; `session` names it.
@@ -46,13 +54,17 @@ once more on the GPU worker if a CPU job fails with a GPU error (see
 | `POST /api/runs/{id}/release` | send a held run now (409 if it isn't held) |
 | `POST /api/runs/{id}/hold` | take a local run still waiting for room out of line until released (409 once it started or went to Forgejo) |
 | `POST /api/runs/{id}/exec` | `{"command", "timeout_seconds"}` → `{exit_code, output}` (workspaces) |
-| `PUT /api/runs/{id}/files?path=` / `GET …` | write or read a file under `/work` (workspaces) |
+| `PUT /api/runs/{id}/files?path=` / `GET …` | write or read a file under `/work` (workspaces, 64 MB a file) |
+| `/api/runs/{id}/port/{port}/<path>` | any method, websockets too: one of the workspace's `ports` (the caller that started it and the owner; not the read key). 409 if the workspace isn't up or didn't ask for that port, 502 if nothing answers there yet |
 | `GET /api/schedules` / `POST /api/schedules` | repeating jobs: a request plus `"at": "03:00"` (Workshop's time zone, `TZ`), with `"days": "mon,fri"` for some days only, or `"every": "6h"` (5m or more). Checked like a job when made; each run is checked again against the caller's limits when it starts; a turn is skipped while the last run still goes. `schedules=N` in a caller's limits (default 2) |
 | `POST /api/schedules/{id}/pause`, `/resume`, `/run`, `DELETE /api/schedules/{id}` | pause, resume (next time from now), run now (next time stays), delete (its runs stay in the history) |
 | `GET /api/history?q=&log=&state=&kind=&gpu=&caller=&since=&until=&limit=&before=` | the history database: every run ever, newest first, kept after its folder is cleaned up. `log` searches the kept end of logs (not for the read key). Page with `before=<next_before>` |
 | `GET /api/history/{id}` | one run from the history, with the end of its log (not for the read key) |
 | `GET /api/stats?since=&caller=` | per caller: runs, states, GPU runs, GPU retries, CPU-minutes, average time |
 | `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered (the owner also gets every caller's limits and default sizes), your limits |
+
+A local run has `cores_now` and `memory_mb_now` (read every 3 s while it
+goes, workspaces included) next to its peaks.
 
 A run has `summary` (one plain line, no hosts or paths) and `link`
 (`/runs/<id>`) for posting elsewhere.

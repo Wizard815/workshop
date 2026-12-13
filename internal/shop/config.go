@@ -54,15 +54,16 @@ type Config struct {
 	GPURetry    bool          // try a failed CPU job again on the GPU worker
 	QueueWait   time.Duration // how long a forge job may wait for a runner
 	IdlePause   time.Duration // a quiet workspace is paused after this
+	PortHost    string        // where workspace ports are published and reached (WORKSHOP_PORT_HOST)
 	MaxInMB     int64         // repo + files sent into a run
 	MaxOutMB    int64         // /work/out brought back
 	KeepRuns    int           // finished runs kept on disk
 }
 
 // ParseLimits reads "cpus=2,memory_mb=4096,gpus=mi50|p4,runs=2,minutes=30,
-// per_hour=10,workspaces=1,hours=8,images=debian:*|python:*,network=on,backends=local|forge".
+// per_hour=10,workspaces=1,hours=8,images=debian:*|python:*,network=on,backends=local|forge,ports=on".
 // Anything left out is the safe default: 1 CPU, 1 GB, no GPU, 1 run,
-// 15 minutes, no workspaces, any image, network on, both backends.
+// 15 minutes, no workspaces, any image, network on, both backends, no ports.
 func ParseLimits(s string) (Limits, error) {
 	l := Limits{CPUs: 1, MemoryMB: 1024, Schedules: 2, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}}
 	for _, part := range strings.Split(s, ",") {
@@ -110,8 +111,10 @@ func ParseLimits(s string) (Limits, error) {
 			l.Network = v == "on" || v == "1" || v == "true" || v == "yes"
 		case "backends":
 			l.Backends = list()
+		case "ports":
+			l.Ports = v == "on" || v == "1" || v == "true" || v == "yes"
 		default:
-			return l, fmt.Errorf("%q: unknown limit (cpus, memory_mb, gpus, runs, per_hour, minutes, workspaces, schedules, hours, images, network, backends)", k)
+			return l, fmt.Errorf("%q: unknown limit (cpus, memory_mb, gpus, runs, per_hour, minutes, workspaces, schedules, hours, images, network, backends, ports)", k)
 		}
 		if err != nil {
 			return l, fmt.Errorf("%s=%s: %v", k, v, err)

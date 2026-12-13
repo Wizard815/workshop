@@ -34,6 +34,10 @@ type Spec struct {
 	Backend  string            `json:"backend,omitempty" yaml:"backend"`
 	Keep     bool              `json:"keep,omitempty" yaml:"keep"`
 	Hours    float64           `json:"hours,omitempty" yaml:"hours"`
+	// Ports a workspace serves (an app's own API, a browser view): the
+	// caller reaches them through Workshop at /api/runs/{id}/port/{port}/,
+	// with its own key. Workspaces only, and only with ports=on in its limits.
+	Ports []int `json:"ports,omitempty" yaml:"ports"`
 
 	// Held in the queue: Hold waits for a release (POST /api/runs/{id}/release),
 	// StartAt (unix seconds) waits for that time. Neither is kept in the run's spec.
@@ -124,6 +128,9 @@ func (s Spec) merge(p Spec) Spec {
 	if s.Hours == 0 {
 		s.Hours = p.Hours
 	}
+	if len(s.Ports) == 0 {
+		s.Ports = p.Ports
+	}
 	return s
 }
 
@@ -141,6 +148,7 @@ type Limits struct {
 	Images     []string `json:"images"`     // globs, e.g. debian:*, python:3.*
 	Network    bool     `json:"network"`
 	Backends   []string `json:"backends"` // local, forge
+	Ports      bool     `json:"ports"`    // workspaces may serve ports through Workshop
 }
 
 // Caller is an app or person with a key.
@@ -163,6 +171,9 @@ type Defaults struct {
 	GPU      string  `json:"gpu,omitempty"` // "none" = no GPU even if Workshop's default has one
 	Minutes  int     `json:"minutes,omitempty"`
 }
+
+// maxPorts is how many ports one workspace may serve.
+const maxPorts = 4
 
 // maxFiles is how much a request may carry in files and files_b64.
 const maxFiles = 32 << 20
@@ -288,10 +299,31 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 	if s.Keep && (s.Hours <= 0 || s.Hours > 24*14) {
 		return fmt.Errorf("hours %v: a workspace lives between a few minutes and 14 days", s.Hours)
 	}
+	if len(s.Ports) > 0 {
+		if !s.Keep {
+			return fmt.Errorf("ports are for workspaces (keep: true): a job can't be reached while it runs")
+		}
+		if len(s.Ports) > maxPorts {
+			return fmt.Errorf("%d ports: %d at most", len(s.Ports), maxPorts)
+		}
+		seen := map[int]bool{}
+		for _, p := range s.Ports {
+			if p < 1024 || p > 65535 || seen[p] {
+				return fmt.Errorf("port %d: give each port once, from 1024 to 65535", p)
+			}
+			seen[p] = true
+		}
+		if !s.HasNetwork() {
+			return fmt.Errorf("ports need network: true (Docker can't reach a container with no network)")
+		}
+	}
 	if c.Owner {
 		return nil
 	}
 	l := c.Limits
+	if len(s.Ports) > 0 && !l.Ports {
+		return fmt.Errorf("%s may not serve ports from workspaces (ports=on in WORKSHOP_LIMITS_%s)", c.Name, strings.ToUpper(c.Name))
+	}
 	if s.CPUs > l.CPUs {
 		return fmt.Errorf("%s may use %v CPUs at most, asked for %v", c.Name, l.CPUs, s.CPUs)
 	}

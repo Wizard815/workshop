@@ -2,8 +2,10 @@ package shop
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -194,5 +196,68 @@ func TestRunner_ForgeScriptInDocker(t *testing.T) {
 	}
 	if l := s.Tail(r.ID, 30); !strings.Contains(l, "checked") {
 		t.Fatalf("log:\n%s", l)
+	}
+}
+
+// TestRunner_WorkspacePortsOnDocker serves a port from a real workspace and
+// reaches it through the port proxy. Needs WORKSHOP_TEST_DOCKER and an
+// Alpine WORKSHOP_TEST_IMAGE (its busybox nc answers).
+func TestRunner_WorkspacePortsOnDocker(t *testing.T) {
+	host := os.Getenv("WORKSHOP_TEST_DOCKER")
+	img := os.Getenv("WORKSHOP_TEST_IMAGE")
+	if host == "" || img == "" {
+		t.Skip("set WORKSHOP_TEST_DOCKER and WORKSHOP_TEST_IMAGE to run real containers")
+	}
+	dk, err := docker.New(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := testConfig(t, nil)
+	cfg.DockerHost, cfg.BusyLoad, cfg.PortHost = host, 0, "127.0.0.1"
+	cfg.TotalCPUs, cfg.TotalMemoryMB = 2, 1024
+	s := newShop(t, cfg, dk)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Loop(ctx)
+	owner, _ := s.Caller(ownerKey)
+	on := true
+	r, err := s.Submit(ctx, owner, Spec{Image: img, CPUs: 1, MemoryMB: 256, Network: &on, Minutes: 2, Keep: true, Hours: 1, Ports: []int{8080},
+		Setup: `(while :; do printf 'HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nhi from the workspace\n' | nc -l -p 8080 >/dev/null; done) &`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r = s.Wait(ctx, r.ID, 60*time.Second); r.State != Ready {
+		t.Fatalf("workspace: %s %s\n%s", r.State, r.Error, s.Tail(r.ID, 30))
+	}
+	srv := httptest.NewServer((&Web{S: s}).Handler())
+	defer srv.Close()
+	var body string
+	for i := 0; i < 30; i++ {
+		req, _ := http.NewRequest("GET", srv.URL+"/api/runs/"+r.ID+"/port/8080/", nil)
+		req.Header.Set("Authorization", "Bearer "+ownerKey)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if body = string(b); resp.StatusCode == 200 {
+				break
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	if !strings.Contains(body, "hi from the workspace") {
+		t.Fatalf("through the proxy: %q", body)
+	}
+	// A ready workspace keeps being measured (B.M.O shows it live).
+	for i := 0; i < 40; i++ {
+		if x, _ := s.Get(r.ID); x.MemoryMBNow > 0 {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if x, _ := s.Get(r.ID); x.MemoryMBNow <= 0 {
+		t.Fatal("no live reading of a ready workspace")
+	}
+	if _, err := s.Cancel(r.ID, "test over"); err != nil {
+		t.Fatal(err)
 	}
 }
