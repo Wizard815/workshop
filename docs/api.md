@@ -23,6 +23,8 @@ now. Both at once: it waits for the release. A held run counts toward the
 caller's `runs` limit, and can be cancelled. The gateway's `job` refuses
 both (it runs jobs now).
 
+`"models": true` (owner only, local backend only) mounts `WORKSHOP_MODELS` read-only at `/models`. A GPU kind that shares a card with another (`mi50x2` holds `mi50`'s card) fills that kind's `auto` slot while it runs.
+
 **Network is off unless the request says `network: true`** (and the caller's
 limits allow it). A run with no network has only loopback inside. Packages
 and Forgejo jobs need the network, so they need `network: true`; a request

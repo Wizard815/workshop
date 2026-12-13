@@ -759,6 +759,16 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	if err != nil {
 		return Run{}, err
 	}
+	if sp.Models {
+		switch {
+		case !c.Owner:
+			return Run{}, fmt.Errorf("models: only the owner may mount the models folder")
+		case s.cfg.Models == "":
+			return Run{}, fmt.Errorf("models: WORKSHOP_MODELS isn't set")
+		case backend != "local":
+			return Run{}, fmt.Errorf("models: only on Workshop's own Docker (backend local)")
+		}
+	}
 	if backend == "local" && (sp.CPUs > s.cfg.TotalCPUs || sp.MemoryMB > s.cfg.TotalMemoryMB) {
 		return Run{}, fmt.Errorf("asked for %v CPUs and %d MB, but Workshop's Docker has %v CPUs and %d MB in all", sp.CPUs, sp.MemoryMB, s.cfg.TotalCPUs, s.cfg.TotalMemoryMB)
 	}
@@ -1296,6 +1306,9 @@ func (s *Shop) runLocal(id string) {
 		if g.NVIDIA {
 			spec.GPU = "nvidia"
 		}
+	}
+	if r.Spec.Models && s.cfg.Models != "" {
+		spec.ROBinds = []string{s.cfg.Models + ":/models"}
 	}
 	digest := s.dk.ImageDigest(ctx, r.Spec.Image)
 	cid, err := s.dk.Create(ctx, spec)
@@ -1888,6 +1901,9 @@ func GuardPolicy(c Config) guard.Policy {
 		p.GIDs = p.GIDs || len(g.GIDs) > 0 || len(g.Devices) > 0
 		p.Seccomp = p.Seccomp || g.Seccomp
 		p.NVIDIA = p.NVIDIA || g.NVIDIA
+	}
+	if c.Models != "" {
+		p.Binds = map[string]bool{c.Models + ":/models:ro": true}
 	}
 	return p
 }

@@ -37,6 +37,7 @@ type Policy struct {
 	NVIDIA      bool            // the NVIDIA runtime's GPUs
 	MaxCPUs     float64         // 0 = no cap beyond "some limit"
 	MaxMemoryMB int64
+	Binds       map[string]bool // exact read-only binds a run may get ("src:/models:ro")
 }
 
 // Guard is an http.Handler that forwards allowed calls to Docker.
@@ -194,7 +195,7 @@ func (p Policy) checkCreate(b []byte) string {
 	}
 	hc, why := decode(raw, "PortBindings", "Memory", "MemorySwap", "NanoCpus", "SecurityOpt", "CapDrop", "CapAdd",
 		"ReadonlyRootfs", "ShmSize", "Init", "PidsLimit", "CpuShares", "OomScoreAdj", "NetworkMode", "GroupAdd",
-		"Devices", "DeviceRequests")
+		"Devices", "DeviceRequests", "Binds")
 	if why != "" {
 		return "HostConfig: " + why
 	}
@@ -260,6 +261,17 @@ func (p Policy) checkCreate(b []byte) string {
 		for _, g := range groups {
 			if g == "" || strings.Trim(g, "0123456789") != "" || g == "0" {
 				return "group " + g + " isn't allowed (numbers only, not 0)"
+			}
+		}
+	}
+	if raw, ok := hc["Binds"]; ok && string(raw) != "null" {
+		var binds []string
+		if json.Unmarshal(raw, &binds) != nil {
+			return "Binds isn't a list"
+		}
+		for _, b := range binds {
+			if !p.Binds[b] {
+				return "bind " + b + " isn't allowed"
 			}
 		}
 	}

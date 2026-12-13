@@ -487,3 +487,20 @@ func TestHTTP_GPUs(t *testing.T) {
 		t.Fatalf("laptop %+v", g)
 	}
 }
+
+func TestSameCard_SharedDevice(t *testing.T) {
+	c := Config{GPUs: map[string]GPU{
+		"mi50":   {Devices: []string{"/dev/kfd", "/dev/dri/card3", "/dev/dri/renderD130"}},
+		"mi50x2": {Devices: []string{"/dev/kfd", "/dev/dri/card1", "/dev/dri/renderD128", "/dev/dri/card3", "/dev/dri/renderD130"}},
+		"p4":     {NVIDIA: true},
+		"other":  {Devices: []string{"/dev/kfd", "/dev/dri/card1"}},
+	}}
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{{"mi50", "mi50x2", true}, {"mi50x2", "mi50", true}, {"mi50", "mi50", true}, {"mi50", "p4", false}, {"mi50", "other", false}, {"", "mi50", false}} {
+		if got := c.sameCard(tc.a, tc.b); got != tc.want {
+			t.Errorf("sameCard(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

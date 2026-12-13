@@ -147,8 +147,9 @@ type Spec struct {
 	ShmMB    int64    // /dev/shm size; 0 = 256 MB
 	Seccomp  bool     // seccomp=unconfined (ROCm/HIP often needs it)
 
-	CPUShares   int64 // CPU weight against other containers (Docker's default is 1024); 0 = default
-	OOMScoreAdj int   // higher = killed first when memory runs out; 0 = default
+	CPUShares   int64    // CPU weight against other containers (Docker's default is 1024); 0 = default
+	OOMScoreAdj int      // higher = killed first when memory runs out; 0 = default
+	ROBinds     []string // host:container folders mounted read-only
 }
 
 type portBinding struct {
@@ -197,6 +198,13 @@ func (c *Client) Create(ctx context.Context, s Spec) (string, error) {
 	}
 	if len(s.CapAdd) > 0 {
 		host["CapAdd"] = s.CapAdd
+	}
+	if len(s.ROBinds) > 0 {
+		var binds []string
+		for _, b := range s.ROBinds {
+			binds = append(binds, b+":ro")
+		}
+		host["Binds"] = binds
 	}
 	if len(s.GroupAdd) > 0 {
 		host["GroupAdd"] = s.GroupAdd

@@ -39,6 +39,7 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `WORKSHOP_KEEP_RUNS` | `500` | finished runs kept on disk |
 | `WORKSHOP_GPUS` | | how each GPU kind is passed in: `mi50=/dev/kfd+/dev/dri+seccomp+gid:44,p4=nvidia` |
 | `WORKSHOP_LOCAL_GPUS` | | kinds Workshop's own Docker has (needs the devices in compose) |
+| `WORKSHOP_MODELS` | | a folder in Workshop's container (mount it read-only in compose) that the owner's local runs may get read-only at `/models` with `"models": true` |
 | `FORGE_URL`, `FORGE_TOKEN` | | Forgejo, and a token that reads the tests repo and starts workflows |
 | `WORKSHOP_TESTS_REPO`, `WORKSHOP_TESTS_REF` | , `main` | the tests repo (`owner/name`) |
 | `WORKSHOP_WORKFLOW` | `workshop-run.yml` | the workflow file in it |

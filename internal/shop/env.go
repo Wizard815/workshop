@@ -57,6 +57,7 @@ func ConfigFromEnv(env []string) (Config, error) {
 		Open:      get("WORKSHOP_OPEN", "") == "1",
 
 		DockerHost:    get("WORKSHOP_DOCKER_HOST", ""),
+		Models:        get("WORKSHOP_MODELS", ""),
 		TotalCPUs:     num("WORKSHOP_TOTAL_CPUS", 4),
 		TotalMemoryMB: int64(num("WORKSHOP_TOTAL_MEMORY_MB", 8192)),
 		MaxCPUs:       num("WORKSHOP_MAX_CPUS", 0),

@@ -212,7 +212,7 @@ func (s *Shop) liveOn(node, kind string) int {
 	defer s.mu.Unlock()
 	n := 0
 	for _, r := range s.runs {
-		if r.Active() && r.Spec.GPU == kind && placeNode(r.Node) == node {
+		if r.Active() && s.cfg.sameCard(r.Spec.GPU, kind) && placeNode(r.Node) == node {
 			n++
 		}
 	}
@@ -547,3 +547,27 @@ func (s *Shop) GPUs(c Caller) map[string]any {
 }
 
 func netTrue() *bool { t := true; return &t }
+
+// sameCard says whether two GPU kinds hold a card in common: the same kind,
+// or kinds that pass a shared device (mi50x2 holds mi50's card3), so a run on
+// one fills the other's slot.
+func (c Config) sameCard(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	devs := map[string]bool{}
+	for _, d := range c.GPUs[a].Devices {
+		if strings.HasPrefix(d, "/dev/dri/") {
+			devs[d] = true
+		}
+	}
+	for _, d := range c.GPUs[b].Devices {
+		if devs[d] {
+			return true
+		}
+	}
+	return false
+}

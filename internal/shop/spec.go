@@ -22,6 +22,8 @@ type Spec struct {
 	// and the VRAM the run needs free (default WORKSHOP_GPU_NEED_MB).
 	GPUOrder []string `json:"gpu_order,omitempty" yaml:"gpu_order"`
 	VRAMMB   int64    `json:"vram_mb,omitempty" yaml:"vram_mb"`
+	// Models mounts WORKSHOP_MODELS read-only at /models: owner only, local only.
+	Models bool `json:"models,omitempty" yaml:"models"`
 	// Where a CPU run goes: nodes in order (overrides WORKSHOP_CPU_ORDER);
 	// CPUNode is one node, short for a CPUOrder of one.
 	CPUOrder []string          `json:"cpu_order,omitempty" yaml:"cpu_order"`

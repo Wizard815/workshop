@@ -154,3 +154,21 @@ func TestGuard_LocalGPU(t *testing.T) {
 		t.Fatal("/dev/mem allowed")
 	}
 }
+
+func TestGuard_Binds(t *testing.T) {
+	p := Policy{MaxCPUs: 4, MaxMemoryMB: 4096, Binds: map[string]bool{"/models-host:/models:ro": true}}
+	mk := func(binds string) []byte {
+		return []byte(`{"Image":"x","HostConfig":{"Memory":1048576,"MemorySwap":1048576,"NanoCpus":1000000000,"PidsLimit":10,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"],"Binds":` + binds + `}}`)
+	}
+	if why := p.checkCreate(mk(`["/models-host:/models:ro"]`)); why != "" {
+		t.Errorf("allowed bind refused: %s", why)
+	}
+	for _, b := range []string{`["/models-host:/models"]`, `["/models-host:/models:rw"]`, `["/:/host:ro"]`, `["/models-host:/models:ro","/etc:/e:ro"]`} {
+		if why := p.checkCreate(mk(b)); why == "" {
+			t.Errorf("bind %s allowed", b)
+		}
+	}
+	if why := (Policy{MaxCPUs: 4, MaxMemoryMB: 4096}).checkCreate(mk(`["/models-host:/models:ro"]`)); why == "" {
+		t.Error("bind allowed with no Binds policy")
+	}
+}

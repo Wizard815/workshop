@@ -26,7 +26,10 @@ type Config struct {
 	Open      bool   // no login: local demo only
 	Callers   []Caller
 
-	DockerHost    string // Workshop's own Docker; "" = no local backend
+	DockerHost string // Workshop's own Docker; "" = no local backend
+	// Models is a folder in Workshop's container that owner runs may get
+	// read-only at /models ("models": true); "" = none.
+	Models        string
 	TotalCPUs     float64
 	TotalMemoryMB int64
 	MaxCPUs       float64 // the most one run may ask for, anyone included; 0 = only the total
