@@ -912,6 +912,7 @@ func (s *Shop) Loop(ctx context.Context) {
 	defer t.Stop()
 	for {
 		s.releaseDue()
+		s.runSchedules()
 		s.schedule()
 		s.tend()
 		select {

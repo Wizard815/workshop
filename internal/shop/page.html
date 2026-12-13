@@ -78,7 +78,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
         <label>CPUs<input id="f_cpus" type="number" step="0.5" min="0.5" placeholder="1"></label>
         <label>Memory (MB)<input id="f_mem" type="number" min="64" placeholder="1024"></label>
         <label>/dev/shm (MB)<input id="f_shm" type="number" min="0" placeholder="256"></label>
-        <label>GPU<select id="f_gpu"><option value="">none</option></select></label>
+        <label>GPU<select id="f_gpu"><option value="">Workshop picks</option><option value="none">none</option></select></label>
         <label>Minutes<input id="f_min" type="number" min="1" placeholder="15"></label>
         <label>Backend<select id="f_backend"><option>auto</option><option>local</option><option>forge</option></select></label>
       </div>
@@ -91,6 +91,10 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
       <div class="row" style="margin-top:12px">
         <label class="check"><input id="f_net" type="checkbox" checked> Network</label>
         <label class="check"><input id="f_keep" type="checkbox"> Keep as a workspace</label>
+        <label>Repeat<select id="f_repeat"><option value="">no, run once</option><option value="at">every day at</option><option value="days">some days at</option><option value="every">every</option></select></label>
+        <label id="f_atL" class="hidden">Time<input id="f_at" type="time" value="03:00"></label>
+        <label id="f_daysL" class="hidden">Days<input id="f_days" placeholder="mon,wed,fri"></label>
+        <label id="f_everyL" class="hidden">How often<input id="f_every" placeholder="6h, 30m (5m or more)"></label>
         <span class="sp" style="flex:1"></span>
         <button type="submit" class="primary">Start</button>
       </div>
@@ -115,6 +119,15 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
         <tbody id="runs"></tbody>
       </table>
       <p id="runsStatus" class="muted" role="status" aria-live="polite" style="padding:8px"></p>
+    </div>
+    <div class="card" id="schedCard">
+      <h2 style="margin-top:0" id="sh">Schedules</h2>
+      <p class="muted" style="margin-top:0" id="schedTZ">Jobs that repeat. Make one with New run → Repeat, or over /api/schedules and MCP schedule_job.</p>
+      <table aria-labelledby="sh">
+        <thead><tr><th>Schedule</th><th>Caller</th><th>When</th><th>Next</th><th>Last</th><th></th></tr></thead>
+        <tbody id="scheds"></tbody>
+      </table>
+      <p id="schedStatus" class="muted" role="status" aria-live="polite"></p>
     </div>
     <div class="card">
       <h2 style="margin-top:0" id="hh">History</h2>
@@ -193,7 +206,7 @@ function show(id) { for (const s of ['login', 'list', 'detail']) $(s).classList.
 function route() {
   clearTimeout(timer);
   const m = location.pathname.match(/^\/runs\/([\w-]+)/);
-  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); $('h_logLabel').classList.toggle('hidden', me.read_only); hist(); }
+  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); $('h_logLabel').classList.toggle('hidden', me.read_only); hist(); scheds(); }
 }
 async function list() {
   try {
@@ -291,12 +304,44 @@ $('execForm').onsubmit = async e => {
   catch (err) { $('execOut').textContent = '$ ' + cmd + '\n' + err.message; }
 };
 $('newBtn').onclick = () => { const h = $('new').classList.toggle('hidden'); $('newBtn').setAttribute('aria-expanded', String(!h)); if (!h) $('f_cmd').focus(); };
+$('f_repeat').onchange = () => { const v = $('f_repeat').value; $('f_atL').classList.toggle('hidden', v !== 'at' && v !== 'days'); $('f_daysL').classList.toggle('hidden', v !== 'days'); $('f_everyL').classList.toggle('hidden', v !== 'every'); };
+async function scheds() {
+  try {
+    const d = await api('/api/schedules');
+    $('schedTZ').textContent = `Jobs that repeat, in ${d.time_zone} time. Make one with New run → Repeat, or over /api/schedules and MCP schedule_job.`;
+    $('scheds').innerHTML = d.schedules.map(x => `<tr data-id="${esc(x.id)}">
+      <td>${esc(x.title)}<div class="muted mono">${esc(x.id)}</div></td><td>${esc(x.caller)}</td>
+      <td>${esc(x.when)}${x.paused ? ' <span class="badge">paused</span>' : ''}<div class="muted">${x.runs} runs</div></td>
+      <td>${x.paused ? '' : esc(x.next)}</td>
+      <td>${x.last_run ? `<a href="/runs/${esc(x.last_run)}" data-go>${esc(x.last_run)}</a>` : ''}${x.last_error ? `<div class="err">${esc(x.last_error)}</div>` : ''}</td>
+      <td>${me.read_only ? '' : `<div class="row" style="gap:6px;flex-wrap:nowrap"><button data-act="run">Run now</button><button data-act="${x.paused ? 'resume' : 'pause'}">${x.paused ? 'Resume' : 'Pause'}</button><button class="danger" data-act="delete" aria-label="Delete ${esc(x.title)}">Delete</button></div>`}</td></tr>`).join('');
+    $('schedStatus').textContent = d.schedules.length ? '' : 'No schedules yet.';
+  } catch (err) { $('schedStatus').textContent = 'Schedules aren\'t answering: ' + err.message; }
+}
+$('scheds').addEventListener('click', async e => {
+  const a = e.target.closest('a[data-go]'); if (a) { e.preventDefault(); go(a.getAttribute('href')); return; }
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const id = b.closest('tr').dataset.id, act = b.dataset.act;
+  try {
+    if (act === 'delete') await api('/api/schedules/' + id, { method: 'DELETE' });
+    else { const d = await api('/api/schedules/' + id + '/' + act, { method: 'POST' }); if (act === 'run') { go('/runs/' + d.run.id); return; } }
+    scheds();
+  } catch (err) { $('schedStatus').textContent = err.message; }
+});
 $('newForm').onsubmit = async e => {
   e.preventDefault(); $('newErr').textContent = '';
   const n = id => { const v = $(id).value; return v === '' ? undefined : Number(v); };
   const body = { test: $('f_test').value || undefined, image: $('f_image').value || undefined, cpus: n('f_cpus'), memory_mb: n('f_mem'), shm_mb: n('f_shm'), gpu: $('f_gpu').value || undefined,
     minutes: n('f_min'), backend: $('f_backend').value, packages: $('f_pkgs').value.split(/\s+/).filter(Boolean), repo: $('f_repo').value || undefined,
     setup: $('f_setup').value || undefined, command: $('f_cmd').value || undefined, network: $('f_net').checked, keep: $('f_keep').checked };
+  const rep = $('f_repeat').value;
+  if (rep) {
+    if (rep === 'every') body.every = $('f_every').value; else body.at = $('f_at').value;
+    if (rep === 'days') body.days = $('f_days').value;
+    try { await api('/api/schedules', { method: 'POST', body: JSON.stringify(body) }); $('new').classList.add('hidden'); go('/'); scheds(); }
+    catch (err) { $('newErr').textContent = 'Workshop said no: ' + err.message; }
+    return;
+  }
   try { const d = await api('/api/runs', { method: 'POST', body: JSON.stringify(body) }); $('new').classList.add('hidden'); go('/runs/' + d.run.id); }
   catch (err) { $('newErr').textContent = 'Workshop said no: ' + err.message; }
 };

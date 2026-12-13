@@ -928,3 +928,118 @@ func TestShop_HoldQueuedLocalRun(t *testing.T) {
 		t.Fatalf("release: %v %+v", err, r)
 	}
 }
+
+func TestShop_ScheduleTimes(t *testing.T) {
+	loc := time.FixedZone("EST", -5*3600)
+	now := time.Date(2026, 12, 12, 19, 30, 0, 0, loc) // Saturday
+	daily := store.Schedule{At: "03:00"}
+	if got := nextAfter(daily, now, loc); !got.Equal(time.Date(2026, 12, 13, 3, 0, 0, 0, loc)) {
+		t.Fatalf("daily: %v", got)
+	}
+	weekdays := store.Schedule{At: "03:00", Days: "mon,fri"}
+	if got := nextAfter(weekdays, now, loc); !got.Equal(time.Date(2026, 12, 14, 3, 0, 0, 0, loc)) {
+		t.Fatalf("mon,fri: %v", got)
+	}
+	later := store.Schedule{At: "20:00"}
+	if got := nextAfter(later, now, loc); !got.Equal(time.Date(2026, 12, 12, 20, 0, 0, 0, loc)) {
+		t.Fatalf("later today: %v", got)
+	}
+	// Every 6h keeps its beat after a late turn.
+	beat := store.Schedule{Every: 6 * 3600, NextAt: time.Date(2026, 12, 12, 18, 0, 0, 0, loc).Unix()}
+	if got := nextAfter(beat, now, loc); !got.Equal(time.Date(2026, 12, 13, 0, 0, 0, 0, loc)) {
+		t.Fatalf("every 6h: %v", got)
+	}
+	if got := nextAfter(store.Schedule{Every: 3600}, now, loc); !got.Equal(now.Add(time.Hour)) {
+		t.Fatalf("new every: %v", got)
+	}
+}
+
+func TestShop_Schedules(t *testing.T) {
+	forgePoll = 50 * time.Millisecond
+	cfg := testConfig(t, newFakeForge(t))
+	cfg.Callers[1].Limits = lim(t, "cpus=1,memory_mb=1024,minutes=5,runs=3,network=on,schedules=1")
+	s := newShop(t, cfg, nil)
+	clock := time.Now()
+	var mu sync.Mutex
+	s.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	step := func(d time.Duration) { mu.Lock(); clock = clock.Add(d); mu.Unlock() }
+	faith, _ := s.Caller(faithKey)
+	titan, _ := s.Caller(titanKey)
+	job := Spec{Command: "true", Image: "alpine:3.20", Title: "nightly"}
+
+	bad := map[string]ScheduleIn{
+		"no when":     {Spec: job},
+		"both":        {Spec: job, At: "03:00", Every: "6h"},
+		"too often":   {Spec: job, Every: "1m"},
+		"bad time":    {Spec: job, At: "25:00"},
+		"bad day":     {Spec: job, At: "03:00", Days: "funday"},
+		"workspace":   {Spec: Spec{Image: "alpine:3.20", Keep: true}, Every: "1h"},
+		"held":        {Spec: Spec{Command: "true", Image: "alpine:3.20", Hold: true}, Every: "1h"},
+		"over limits": {Spec: Spec{Command: "true", Image: "alpine:3.20", CPUs: 4}, Every: "1h"},
+	}
+	for name, in := range bad {
+		if _, err := s.AddSchedule(context.Background(), faith, in); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	x, err := s.AddSchedule(context.Background(), faith, ScheduleIn{Spec: job, Every: "1h"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddSchedule(context.Background(), faith, ScheduleIn{Spec: job, Every: "2h"}); err == nil || !strings.Contains(err.Error(), "its limit") {
+		t.Fatalf("second schedule: %v", err)
+	}
+	// Not due yet: nothing runs.
+	s.runSchedules()
+	if n := len(s.List("faith", 0, 0)); n != 0 {
+		t.Fatalf("ran early: %d", n)
+	}
+	// Due: one run, as faith, and the next time moves on.
+	step(time.Hour + time.Second)
+	s.runSchedules()
+	s.runSchedules()
+	runs := s.List("faith", 0, 0)
+	if len(runs) != 1 || runs[0].Caller != "faith" || runs[0].Spec.Title != "nightly" {
+		t.Fatalf("runs: %+v", runs)
+	}
+	got, _ := s.db.Schedule(x.ID)
+	if got.LastRun != runs[0].ID || got.Runs != 1 || got.NextAt <= unix(s.now()) {
+		t.Fatalf("after a turn: %+v", got)
+	}
+	// Due again while the last run still goes: skipped, said why.
+	step(time.Hour)
+	s.runSchedules()
+	got, _ = s.db.Schedule(x.ID)
+	if len(s.List("faith", 0, 0)) != 1 || !strings.Contains(got.LastError, "still going") {
+		t.Fatalf("not skipped: %+v", got)
+	}
+	// Paused: never runs; others can't touch it.
+	if _, err := s.PauseSchedule(titan, x.ID, true); err == nil {
+		t.Fatal("titan paused faith's schedule")
+	}
+	if err := s.DeleteSchedule(titan, x.ID); err == nil {
+		t.Fatal("titan deleted faith's schedule")
+	}
+	if _, err := s.PauseSchedule(faith, x.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	s.Cancel(runs[0].ID, "test")
+	step(3 * time.Hour)
+	s.runSchedules()
+	if len(s.List("faith", 0, 0)) != 1 {
+		t.Fatal("a paused schedule ran")
+	}
+	// Run now works while paused, and doesn't move the next time.
+	if r, err := s.RunScheduleNow(context.Background(), faith, x.ID); err != nil || r.Caller != "faith" {
+		t.Fatalf("run now: %v", err)
+	}
+	if xs, _ := s.Schedules(titan, false); len(xs) != 0 {
+		t.Fatal("titan sees faith's schedules")
+	}
+	if xs, _ := s.Schedules(Caller{Name: "reader"}, true); len(xs) != 1 || xs[0].Spec.Command != "true" {
+		t.Fatalf("read key: %+v", xs)
+	}
+	if err := s.DeleteSchedule(faith, x.ID); err != nil {
+		t.Fatal(err)
+	}
+}

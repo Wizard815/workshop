@@ -189,6 +189,67 @@ func (w *Web) Handler() http.Handler {
 		}
 		writeJSON(rw, w.S.detail(run))
 	}))
+	mux.HandleFunc("GET /api/schedules", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		xs, err := w.S.Schedules(c, read)
+		if err != nil {
+			fail(rw, 500, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"schedules": xs, "time_zone": w.S.loc().String()})
+	}))
+	mux.HandleFunc("POST /api/schedules", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		var in ScheduleIn
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 48<<20)).Decode(&in); err != nil {
+			fail(rw, 400, "send a JSON request: "+err.Error())
+			return
+		}
+		x, err := w.S.AddSchedule(r.Context(), c, in)
+		if err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"schedule": x})
+	}))
+	mux.HandleFunc("GET /api/schedules/{id}", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		xs, _ := w.S.Schedules(c, read)
+		for _, x := range xs {
+			if x.ID == r.PathValue("id") {
+				writeJSON(rw, map[string]any{"schedule": x})
+				return
+			}
+		}
+		fail(rw, 404, "no such schedule")
+	}))
+	for _, act := range []string{"pause", "resume"} {
+		paused := act == "pause"
+		mux.HandleFunc("POST /api/schedules/{id}/"+act, w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+			x, err := w.S.PauseSchedule(c, r.PathValue("id"), paused)
+			if err != nil {
+				fail(rw, 404, err.Error())
+				return
+			}
+			writeJSON(rw, map[string]any{"schedule": x})
+		}))
+	}
+	mux.HandleFunc("POST /api/schedules/{id}/run", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		run, err := w.S.RunScheduleNow(r.Context(), c, r.PathValue("id"))
+		if err != nil {
+			code := 400
+			if err.Error() == "no such schedule" {
+				code = 404
+			}
+			fail(rw, code, err.Error())
+			return
+		}
+		writeJSON(rw, w.S.detail(run))
+	}))
+	mux.HandleFunc("DELETE /api/schedules/{id}", w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		if err := w.S.DeleteSchedule(c, r.PathValue("id")); err != nil {
+			fail(rw, 404, err.Error())
+			return
+		}
+		rw.WriteHeader(http.StatusNoContent)
+	}))
 	mux.HandleFunc("GET /api/history", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		q, err := HistoryQuery(c, read, r.URL.Query())
 		if err != nil {

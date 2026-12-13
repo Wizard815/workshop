@@ -64,7 +64,7 @@ type Config struct {
 // Anything left out is the safe default: 1 CPU, 1 GB, no GPU, 1 run,
 // 15 minutes, no workspaces, any image, network on, both backends.
 func ParseLimits(s string) (Limits, error) {
-	l := Limits{CPUs: 1, MemoryMB: 1024, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}}
+	l := Limits{CPUs: 1, MemoryMB: 1024, Schedules: 2, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}}
 	for _, part := range strings.Split(s, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -100,6 +100,8 @@ func ParseLimits(s string) (Limits, error) {
 			l.Minutes, err = strconv.Atoi(v)
 		case "workspaces":
 			l.Workspaces, err = strconv.Atoi(v)
+		case "schedules":
+			l.Schedules, err = strconv.Atoi(v)
 		case "hours":
 			l.Hours, err = strconv.ParseFloat(v, 64)
 		case "images":
@@ -109,7 +111,7 @@ func ParseLimits(s string) (Limits, error) {
 		case "backends":
 			l.Backends = list()
 		default:
-			return l, fmt.Errorf("%q: unknown limit (cpus, memory_mb, gpus, runs, per_hour, minutes, workspaces, hours, images, network, backends)", k)
+			return l, fmt.Errorf("%q: unknown limit (cpus, memory_mb, gpus, runs, per_hour, minutes, workspaces, schedules, hours, images, network, backends)", k)
 		}
 		if err != nil {
 			return l, fmt.Errorf("%s=%s: %v", k, v, err)
