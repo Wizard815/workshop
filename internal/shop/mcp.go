@@ -84,6 +84,11 @@ func tools() []tool {
 		{Name: "read_log", Description: "Read a run's full log from offset (bytes). A negative offset reads from the end.",
 			InputSchema: schema(`"id": {"type": "string"}, "offset": {"type": "integer"}, "max_bytes": {"type": "integer"}`, "id"), Annotations: ro},
 		{Name: "list_runs", Description: "Your recent runs, newest first.", InputSchema: schema(`"limit": {"type": "integer"}`), Annotations: ro},
+		{Name: "schedule_job", Description: "Repeat a job: every day at a time (at \"03:00\", in Workshop's time zone; days \"mon,fri\" for some days only) or every so often (every \"6h\", at least 5m). Takes the same fields as run_job. Each run is checked against your limits when it starts; a turn is skipped while the last run is still going.",
+			InputSchema: schema(specProps + `, "at": {"type": "string"}, "days": {"type": "string"}, "every": {"type": "string"}`)},
+		{Name: "list_schedules", Description: "Your schedules: when, next time, last run, last error.", InputSchema: schema(""), Annotations: ro},
+		{Name: "change_schedule", Description: "Pause, resume, run now, or delete one of your schedules.",
+			InputSchema: schema(`"id": {"type": "string"}, "action": {"type": "string", "enum": ["pause", "resume", "run_now", "delete"]}`, "id", "action")},
 		{Name: "search_history", Description: "Search your past runs, kept after their folders are cleaned up: by words in the title, test, image or command (query), words in the log (in_log), state (passed, failed, ...), gpu, or the last N days. Give id to get one run with the end of its log.",
 			InputSchema: schema(`"query": {"type": "string"}, "in_log": {"type": "string"}, "state": {"type": "string"}, "gpu": {"type": "string"}, "days": {"type": "number"}, "id": {"type": "string"}, "limit": {"type": "integer"}`), Annotations: ro},
 		{Name: "cancel_run", Description: "Stop a job, or close a workspace.", InputSchema: schema(`"id": {"type": "string"}`, "id")},
@@ -224,20 +229,23 @@ func (m *MCP) call(ctx context.Context, c Caller, name string, args json.RawMess
 	s := m.S
 	var a struct {
 		Spec
-		Wait       int     `json:"wait_seconds"`
-		ID         string  `json:"id"`
-		Offset     int64   `json:"offset"`
-		MaxBytes   int64   `json:"max_bytes"`
-		Limit      int     `json:"limit"`
-		TimeoutSec int     `json:"timeout_seconds"`
-		Path       string  `json:"path"`
-		Content    *string `json:"content"`
-		ContentB64 string  `json:"content_b64"`
-		Session    string  `json:"session"`
-		Query      string  `json:"query"`
-		InLog      string  `json:"in_log"`
-		State      string  `json:"state"`
-		Days       float64 `json:"days"`
+		Wait       int             `json:"wait_seconds"`
+		ID         string          `json:"id"`
+		Offset     int64           `json:"offset"`
+		MaxBytes   int64           `json:"max_bytes"`
+		Limit      int             `json:"limit"`
+		TimeoutSec int             `json:"timeout_seconds"`
+		Path       string          `json:"path"`
+		Content    *string         `json:"content"`
+		ContentB64 string          `json:"content_b64"`
+		Session    string          `json:"session"`
+		Query      string          `json:"query"`
+		InLog      string          `json:"in_log"`
+		State      string          `json:"state"`
+		Days       json.RawMessage `json:"days"`
+		At         string          `json:"at"`
+		Every      string          `json:"every"`
+		Action     string          `json:"action"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %v", err)
@@ -295,6 +303,41 @@ func (m *MCP) call(ctx context.Context, c Caller, name string, args json.RawMess
 			out = append(out, listed(r))
 		}
 		return jsonText(out), nil
+	case "schedule_job":
+		days := ""
+		_ = json.Unmarshal(a.Days, &days)
+		x, err := s.AddSchedule(ctx, c, ScheduleIn{Spec: a.Spec, At: a.At, Days: days, Every: a.Every})
+		if err != nil {
+			return "", err
+		}
+		return jsonText(x), nil
+	case "list_schedules":
+		xs, err := s.Schedules(c, false)
+		if err != nil {
+			return "", err
+		}
+		return jsonText(xs), nil
+	case "change_schedule":
+		switch a.Action {
+		case "pause", "resume":
+			x, err := s.PauseSchedule(c, a.ID, a.Action == "pause")
+			if err != nil {
+				return "", err
+			}
+			return x.Summary, nil
+		case "run_now":
+			r, err := s.RunScheduleNow(ctx, c, a.ID)
+			if err != nil {
+				return "", err
+			}
+			return Summary(r) + " (run " + r.ID + ")", nil
+		case "delete":
+			if err := s.DeleteSchedule(c, a.ID); err != nil {
+				return "", err
+			}
+			return "deleted; its past runs stay in the history", nil
+		}
+		return "", errors.New("action: pause, resume, run_now or delete")
 	case "search_history":
 		if a.ID != "" {
 			out, ok := s.HistoryRun(c, false, a.ID, true)
@@ -309,8 +352,10 @@ func (m *MCP) call(ctx context.Context, c Caller, name string, args json.RawMess
 		v.Set("state", a.State)
 		v.Set("gpu", a.GPU)
 		v.Set("limit", strconv.Itoa(a.Limit))
-		if a.Days > 0 {
-			v.Set("since", strconv.FormatInt(s.now().Add(-time.Duration(a.Days*24*float64(time.Hour))).Unix(), 10))
+		var days float64
+		_ = json.Unmarshal(a.Days, &days)
+		if days > 0 {
+			v.Set("since", strconv.FormatInt(s.now().Add(-time.Duration(days*24*float64(time.Hour))).Unix(), 10))
 		}
 		q, err := HistoryQuery(c, false, v)
 		if err != nil {

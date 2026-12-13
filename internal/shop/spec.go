@@ -136,6 +136,7 @@ type Limits struct {
 	PerHour    int      `json:"per_hour"` // started in any hour; 0 = no limit
 	Minutes    int      `json:"minutes"`
 	Workspaces int      `json:"workspaces"` // at once; 0 = none
+	Schedules  int      `json:"schedules"`  // repeating jobs it may keep; 0 = none
 	Hours      float64  `json:"hours"`      // longest workspace
 	Images     []string `json:"images"`     // globs, e.g. debian:*, python:3.*
 	Network    bool     `json:"network"`
