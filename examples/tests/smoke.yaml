@@ -2,9 +2,11 @@
 # are the same as a request's; the request overrides them. This folder's
 # twin, tests/smoke/, is unpacked in /work/repo and the job runs there.
 title: smoke test
-image: debian:bookworm-slim
+# Runs have no network unless they ask, so this uses an image that already
+# has Python. A test that installs packages needs `network: true` as well
+# (and network=on in the caller's limits).
+image: python:3.13-slim
 cpus: 1
 memory_mb: 512
 minutes: 5
-packages: [python3]
 command: python3 check.py
