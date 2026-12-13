@@ -31,7 +31,7 @@ GPUs are freed only through Argos. Workshop does not do that yet. So:
   model again after.
 
 Not built: Workshop asking Argos to free a card before a GPU job and give it
-back after. Benchboard and ComfyUI stay on Argos for their GPU work.
+back after. L.A.B (the benchboard) and ComfyUI stay on Argos for their GPU work.
 
 ## Not tested
 

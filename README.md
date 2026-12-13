@@ -44,7 +44,7 @@ curl -H "Authorization: Bearer $KEY" http://workshop:8175/api/runs -d '{
 - [docs/config.md](docs/config.md): every setting, callers and limits
 - [docs/api.md](docs/api.md): `/api`, `/mcp` tools, the run gateway op, what comes back
 - [docs/forgejo.md](docs/forgejo.md): Forgejo runners and the tests repo
-- [docs/apps.md](docs/apps.md): how T.I.T.A.N, A.U.T.O, Overseer, FAITH, Studio and benchboard use it
+- [docs/apps.md](docs/apps.md): how T.I.T.A.N, A.U.T.O, Overseer, FAITH, Studio and L.A.B (the labs Live Argos Board) use it
 - [docs/gpu.md](docs/gpu.md): GPUs, and why MI50s go through Argos
 - [docs/gateway.md](docs/gateway.md): the shared run gateway contract
 
