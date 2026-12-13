@@ -5,6 +5,7 @@
 package docker
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -24,6 +25,9 @@ const APIVersion = "v1.43"
 type Client struct {
 	base string
 	http *http.Client
+	// dial opens a raw connection to the daemon, for streams that take
+	// over the connection (ExecStream). nil = not offered.
+	dial func(ctx context.Context) (net.Conn, error)
 }
 
 // New makes a client for host: unix:///path/docker.sock or tcp://host:port.
@@ -35,13 +39,19 @@ func New(host string) (*Client, error) {
 	switch u.Scheme {
 	case "unix":
 		path := u.Path
-		tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		dial := func(ctx context.Context) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", path)
-		}}
-		return &Client{base: "http://docker/" + APIVersion, http: &http.Client{Transport: tr}}, nil
+		}
+		tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}
+		return &Client{base: "http://docker/" + APIVersion, http: &http.Client{Transport: tr}, dial: dial}, nil
 	case "tcp", "http":
-		return &Client{base: "http://" + u.Host + "/" + APIVersion, http: &http.Client{}}, nil
+		hostport := u.Host
+		dial := func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", hostport)
+		}
+		return &Client{base: "http://" + u.Host + "/" + APIVersion, http: &http.Client{}, dial: dial}, nil
 	default:
 		return nil, fmt.Errorf("docker host %q: use unix:// or tcp://", host)
 	}
@@ -438,6 +448,100 @@ func (c *Client) Exec(ctx context.Context, id string, cmd []string, env []string
 		return -1, err
 	}
 	return st.ExitCode, nil
+}
+
+// ExecStream starts cmd in a running container with its stdin and stdout
+// joined to the returned connection: writes go to the command's stdin,
+// reads come from its stdout (stderr is dropped). Closing it ends the
+// stream. Workshop uses it to reach a workspace's ports with no network.
+func (c *Client) ExecStream(ctx context.Context, id string, cmd []string) (io.ReadWriteCloser, error) {
+	if c.dial == nil {
+		return nil, fmt.Errorf("docker: this client can't open exec streams")
+	}
+	var created struct {
+		ID string `json:"Id"`
+	}
+	in := map[string]any{"Cmd": cmd, "AttachStdin": true, "AttachStdout": true, "AttachStderr": true}
+	if err := c.doJSON(ctx, http.MethodPost, "/containers/"+id+"/exec", in, &created); err != nil {
+		return nil, err
+	}
+	conn, err := c.dial(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	}
+	body, _ := json.Marshal(map[string]any{"Detach": false, "Tty": false})
+	u, _ := url.Parse(c.base + "/exec/" + created.ID + "/start")
+	req := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: docker\r\nContent-Type: application/json\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: %d\r\n\r\n%s", u.Path, len(body), body)
+	if _, err := io.WriteString(conn, req); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("docker: %w", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols && resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		conn.Close()
+		return nil, &Error{Status: resp.StatusCode, Message: strings.TrimSpace(string(b))}
+	}
+	_ = conn.SetDeadline(time.Time{})
+	pr, pw := io.Pipe()
+	go func() {
+		pw.CloseWithError(stdoutOnly(br, pw))
+	}()
+	return &execConn{conn: conn, r: pr}, nil
+}
+
+// stdoutOnly copies the stdout frames of a multiplexed exec stream to w
+// and drops the stderr ones.
+func stdoutOnly(r io.Reader, w io.Writer) error {
+	head := make([]byte, 8)
+	for {
+		if _, err := io.ReadFull(r, head); err != nil {
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				return nil
+			}
+			return err
+		}
+		size := int64(head[4])<<24 | int64(head[5])<<16 | int64(head[6])<<8 | int64(head[7])
+		dst := w
+		if head[0] != 1 {
+			dst = io.Discard
+		}
+		if _, err := io.CopyN(dst, r, size); err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+type execConn struct {
+	conn net.Conn
+	r    *io.PipeReader
+}
+
+func (e *execConn) Read(p []byte) (int, error)  { return e.r.Read(p) }
+func (e *execConn) Write(p []byte) (int, error) { return e.conn.Write(p) }
+
+// CloseWrite tells the command its stdin ended.
+func (e *execConn) CloseWrite() error {
+	if cw, ok := e.conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
+func (e *execConn) Close() error {
+	_ = e.r.Close()
+	return e.conn.Close()
 }
 
 // Stop stops a container, killing it after grace.

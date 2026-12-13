@@ -313,9 +313,6 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 			}
 			seen[p] = true
 		}
-		if !s.HasNetwork() {
-			return fmt.Errorf("ports need network: true (Docker can't reach a container with no network)")
-		}
 	}
 	if c.Owner {
 		return nil

@@ -81,7 +81,7 @@ func ConfigFromEnv(env []string) (Config, error) {
 		GPURetry:        get("WORKSHOP_GPU_RETRY", "on") != "off",
 		QueueWait:       dur("WORKSHOP_QUEUE_WAIT", 2*time.Hour),
 		IdlePause:       dur("WORKSHOP_IDLE_PAUSE", 10*time.Minute),
-		PortHost:        get("WORKSHOP_PORT_HOST", "127.0.0.1"),
+		RelayBin:        get("WORKSHOP_RELAY_BIN", ""),
 		MaxInMB:         int64(num("WORKSHOP_MAX_IN_MB", 512)),
 		MaxOutMB:        int64(num("WORKSHOP_MAX_OUT_MB", 1024)),
 		KeepRuns:        int(num("WORKSHOP_KEEP_RUNS", 500)),

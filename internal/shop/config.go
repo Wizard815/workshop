@@ -54,7 +54,7 @@ type Config struct {
 	GPURetry    bool          // try a failed CPU job again on the GPU worker
 	QueueWait   time.Duration // how long a forge job may wait for a runner
 	IdlePause   time.Duration // a quiet workspace is paused after this
-	PortHost    string        // where workspace ports are published and reached (WORKSHOP_PORT_HOST)
+	RelayBin    string        // static binary copied into workspaces with ports ("" = Workshop's own)
 	MaxInMB     int64         // repo + files sent into a run
 	MaxOutMB    int64         // /work/out brought back
 	KeepRuns    int           // finished runs kept on disk

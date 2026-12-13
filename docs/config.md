@@ -21,7 +21,7 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `WORKSHOP_DATA` (files) | | `runs/<id>/` per run (run.json, output.log, out.tar.gz; the newest `WORKSHOP_KEEP_RUNS`) and `history.db` (SQLite: every run, plus the last 400 log lines; rebuilt from the folders if lost) |
 | `WORKSHOP_MAX_MINUTES` | `360` | longest job for anyone |
 | `WORKSHOP_IDLE_PAUSE` | `10m` | a quiet workspace is paused after this (use through the port proxy counts as use) |
-| `WORKSHOP_PORT_HOST` | `127.0.0.1` | where a workspace's `ports` are published on Workshop's own Docker, and where the port proxy reaches them. Keep it local: callers come in through `/api/runs/{id}/port/{port}/` with their key |
+| `WORKSHOP_RELAY_BIN` | Workshop itself | the static binary copied into a workspace with `ports` as `/work/.workshop/relay`. A cgo build won't start in most images; the run then fails and says so |
 | `WORKSHOP_QUEUE_WAIT` | `2h` | how long a Forgejo job may wait for a runner |
 | `WORKSHOP_MAX_IN_MB`, `WORKSHOP_MAX_OUT_MB` | `512`, `1024` | files into a run (repo + files), and `/work/out` back |
 | `WORKSHOP_KEEP_RUNS` | `500` | finished runs kept on disk |
@@ -55,7 +55,7 @@ WORKSHOP_LIMITS_TITAN=cpus=1,memory_mb=1024,minutes=10,runs=1,network=off,backen
 | `images` | `*` | image globs, `\|`-separated; `*` matches slashes too |
 | `network` | on | `off` makes it run with no network at all |
 | `backends` | `local\|forge` | where its runs may go |
-| `ports` | off | `on` lets its workspaces serve `ports` (reached only through the port proxy, with its own key). Needs `network=on` |
+| `ports` | off | `on` lets its workspaces serve `ports` (reached only through the port proxy, with its own key). Works with `network=off` |
 
 What goes wrong: a limit with a typo stops Workshop at start, and says which.
 Two callers with the same key stop it too.

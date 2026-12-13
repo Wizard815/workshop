@@ -9,9 +9,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -1057,7 +1059,7 @@ func TestShop_Schedules(t *testing.T) {
 	}
 }
 
-func TestShop_PortsNeedWorkspaceNetworkAndLimit(t *testing.T) {
+func TestShop_PortsNeedWorkspaceAndLimit(t *testing.T) {
 	cfg := testConfig(t, nil)
 	cfg.Callers = append(cfg.Callers,
 		Caller{Name: "bmo", Hash: sha256.Sum256([]byte("bmo-key-0123456789abcdef012345")), Limits: lim(t, "cpus=2,memory_mb=4096,runs=3,workspaces=3,hours=2,network=on,ports=on,images=bmo-runner:*")},
@@ -1077,7 +1079,6 @@ func TestShop_PortsNeedWorkspaceNetworkAndLimit(t *testing.T) {
 		want string
 	}{
 		{"a job", bmo, Spec{Image: "bmo-runner:4.7.2", Command: "true", Ports: []int{7070}, Network: &on}, "for workspaces"},
-		{"no network", bmo, ws([]int{7070}, &off), "need network"},
 		{"low port", bmo, ws([]int{80}, &on), "1024 to 65535"},
 		{"twice", bmo, ws([]int{7070, 7070}, &on), "each port once"},
 		{"too many", bmo, ws([]int{7070, 7071, 7072, 7073, 7074}, &on), "at most"},
@@ -1087,10 +1088,12 @@ func TestShop_PortsNeedWorkspaceNetworkAndLimit(t *testing.T) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}
 	}
-	sp := ws([]int{7070, 6080}, &on)
-	sp.Minutes = 10
-	if err := sp.check(bmo, nil, 120); err != nil {
-		t.Fatalf("bmo workspace with ports: %v", err)
+	for _, n := range []*bool{&on, &off} { // the relay needs no network
+		sp := ws([]int{7070, 6080}, n)
+		sp.Minutes = 10
+		if err := sp.check(bmo, nil, 120); err != nil {
+			t.Fatalf("bmo workspace with ports (network %v): %v", *n, err)
+		}
 	}
 	if l := lim(t, "ports=on"); !l.Ports {
 		t.Fatal("ports=on not read")
@@ -1112,16 +1115,19 @@ func TestHTTP_PortProxy(t *testing.T) {
 
 	const bmoKey = "bmo-key-0123456789abcdef012345"
 	cfg := testConfig(t, nil)
-	cfg.PortHost = "127.0.0.1"
 	cfg.Callers = append(cfg.Callers, Caller{Name: "bmo", Hash: sha256.Sum256([]byte(bmoKey)), Limits: lim(t, "workspaces=2,hours=2,ports=on")})
 	s := newShop(t, cfg, nil)
 	now := unix(s.now())
 	s.mu.Lock()
 	s.runs["ws1"] = &Run{ID: "ws1", Caller: "bmo", Kind: "workspace", State: Ready, Spec: Spec{Keep: true, Ports: []int{7070}},
-		HostPorts: map[int]string{7070: appPort}, LastUsed: now - 100, Container: "c1"}
+		LastUsed: now - 100, Container: "c1"}
 	s.runs["job1"] = &Run{ID: "job1", Caller: "bmo", Kind: "job", State: Running}
 	s.mu.Unlock()
 	_ = os.MkdirAll(s.dir("ws1"), 0o700)
+	// Stands in for the exec relay: straight to the app's port.
+	s.portDial = func(ctx context.Context, r Run, port int) (net.Conn, error) {
+		return net.Dial("tcp", "127.0.0.1:"+appPort)
+	}
 	srv := httptest.NewServer((&Web{S: s}).Handler())
 	defer srv.Close()
 	get := func(path, key string) (int, string) {
@@ -1167,5 +1173,28 @@ func TestHTTP_PortProxy(t *testing.T) {
 	s.end("ws1", Ended, "closed", nil)
 	if code, _ := get("/api/runs/ws1/port/7070/", bmoKey); code != 409 {
 		t.Fatalf("ended workspace still proxied: %d", code)
+	}
+}
+
+func TestRunner_RelayMustBeStatic(t *testing.T) {
+	dir := t.TempDir()
+	for name, env := range map[string]string{"static": "0", "dynamic": "1"} {
+		out := filepath.Join(dir, name)
+		cmd := exec.Command("go", "build", "-o", out, "../../cmd/workshop")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED="+env)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			if name == "dynamic" {
+				t.Logf("no cgo here (%v), skipping the dynamic build", err)
+				continue
+			}
+			t.Fatalf("%v\n%s", err, b)
+		}
+		b, _ := os.ReadFile(out)
+		if got := static(b); got != (name == "static") {
+			t.Errorf("%s build: static = %v", name, got)
+		}
+	}
+	if static([]byte("#!/bin/sh\n")) {
+		t.Error("a script is not a static binary")
 	}
 }

@@ -23,13 +23,16 @@ now. Both at once: it waits for the release. A held run counts toward the
 caller's `runs` limit, and can be cancelled. The gateway's `job` refuses
 both (it runs jobs now).
 
-`ports: [7070, 6080]` (workspaces only, at most 4, 1024 to 65535, needs
-`network: true` and `ports=on` in the caller's limits) publishes those ports
-on Workshop's own Docker. The caller reaches them through Workshop at
-`/api/runs/{id}/port/{port}/<path>` (HTTP and websockets) with its own key.
-Workshop drops the key and cookies before passing a request on, so the
-workspace never sees them. Use through the proxy keeps a workspace from being
-paused, and wakes a paused one. B.M.O runs its Godot tests this way.
+`ports: [7070, 6080]` (workspaces only, at most 4, 1024 to 65535, and
+`ports=on` in the caller's limits): the caller reaches those ports through
+Workshop at `/api/runs/{id}/port/{port}/<path>` (HTTP and websockets) with
+its own key. Workshop gets there through an exec stream into the workspace
+(its own static binary, copied in as `/work/.workshop/relay`), not over a
+network, so ports work with `network: false` and nothing is published on
+Docker. It is no more than exec already allows. Workshop drops the key and
+cookies before passing a request on, so the workspace never sees them. Use
+through the proxy keeps a workspace from being paused, and wakes a paused
+one. B.M.O runs its Godot tests this way, with the network off.
 
 Inside the container: `/work` (`/work/repo` with the repo), the command runs in
 the repo folder (or `/work`), `$WORKSHOP_OUT` = `/work/out` comes back as a

@@ -6,11 +6,8 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -104,31 +101,13 @@ func (w *Web) port(rw http.ResponseWriter, r *http.Request, c Caller, read bool)
 		fail(rw, 404, "no such port")
 		return
 	}
-	target, err := w.S.PortTarget(r.Context(), run.ID, port)
-	if err != nil {
+	if err := w.S.PortOpen(r.Context(), run.ID, port); err != nil {
 		fail(rw, 409, err.Error())
 		return
 	}
-	u, err := url.Parse(target)
-	if err != nil {
-		fail(rw, 500, "bad port address")
-		return
-	}
-	rest := "/" + r.PathValue("rest")
-	p := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(u)
-			pr.Out.URL.Path, pr.Out.URL.RawPath = rest, ""
-			pr.Out.Host = u.Host
-			// The caller's key and the dashboard login stay with Workshop.
-			pr.Out.Header.Del("Authorization")
-			pr.Out.Header.Del("Cookie")
-		},
-		ErrorHandler: func(rw http.ResponseWriter, r *http.Request, err error) {
-			fail(rw, 502, fmt.Sprintf("the workspace didn't answer on port %d: is its server up yet?", port))
-		},
-	}
-	p.ServeHTTP(rw, r)
+	// The app inside decides about framing (noVNC is shown in a frame).
+	rw.Header().Del("X-Frame-Options")
+	w.S.portProxy().ServeHTTP(rw, r)
 }
 
 // Handler is every route.

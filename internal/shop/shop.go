@@ -18,6 +18,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http/httputil"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -98,9 +99,6 @@ type Run struct {
 
 	Container string `json:"container,omitempty"`
 	JT        string `json:"jt,omitempty"` // one-off key for the runner; never shown
-	// HostPorts maps a workspace's ports to where Docker published them.
-	// Not kept: a restart removes local containers anyway.
-	HostPorts map[int]string `json:"-"`
 }
 
 // Active reports whether the run still holds (or waits for) a container.
@@ -154,6 +152,11 @@ type Shop struct {
 	key   []byte
 	wg    sync.WaitGroup
 	quit  chan struct{}
+
+	// The port proxy (ports.go); portDial replaces the exec relay in tests.
+	portOnce sync.Once
+	portRP   *httputil.ReverseProxy
+	portDial func(ctx context.Context, r Run, port int) (net.Conn, error)
 
 	db      *store.Store // run history (history.db)
 	closeDB sync.Once
@@ -294,7 +297,7 @@ func (s *Shop) end(id, state, msg string, exit *int) bool {
 	s.mu.Lock()
 	if r := s.runs[id]; r != nil && r.Active() {
 		r.State, r.Finished, r.JT = state, unix(s.now()), ""
-		r.HostPorts, r.CoresNow, r.MemoryMBNow = nil, 0, 0
+		r.CoresNow, r.MemoryMBNow = 0, 0
 		if retry != nil {
 			r.RetriedAs = retryPending
 		}
@@ -1206,14 +1209,6 @@ func (s *Shop) runLocal(id string) {
 	if !r.Spec.HasNetwork() {
 		spec.Network = "none"
 	}
-	for _, p := range r.Spec.Ports {
-		spec.Ports = append(spec.Ports, fmt.Sprintf("%d/tcp", p))
-	}
-	if len(spec.Ports) > 0 {
-		// Published only where Workshop itself reaches them; callers come
-		// in through /api/runs/{id}/port/{port}/ with their key.
-		spec.BindIP = s.cfg.PortHost
-	}
 	if r.Spec.GPU != "" {
 		g := s.cfg.GPUs[r.Spec.GPU]
 		spec.Devices = g.Devices
@@ -1242,27 +1237,17 @@ func (s *Shop) runLocal(id string) {
 		fail("couldn't copy the files in: " + err.Error())
 		return
 	}
+	if len(r.Spec.Ports) > 0 {
+		// The port proxy's end inside: Workshop reaches the ports through
+		// exec, so they work with the network off too.
+		if err := s.putRelay(ctx, cid); err != nil {
+			fail("couldn't set up the workspace's ports: " + err.Error())
+			return
+		}
+	}
 	if err := s.dk.Start(ctx, cid); err != nil {
 		fail("couldn't start: " + err.Error())
 		return
-	}
-	if len(r.Spec.Ports) > 0 {
-		st, err := s.dk.Inspect(ctx, cid)
-		if err != nil {
-			fail("couldn't see the workspace's ports: " + err.Error())
-			return
-		}
-		hp := map[int]string{}
-		for _, p := range r.Spec.Ports {
-			if h := st.Ports[fmt.Sprintf("%d/tcp", p)]; h != "" {
-				hp[p] = h
-			}
-		}
-		if len(hp) != len(r.Spec.Ports) {
-			fail("Docker didn't publish every port the workspace asked for")
-			return
-		}
-		s.set(id, func(x *Run) { x.HostPorts = hp })
 	}
 	readyCh := make(chan struct{})
 	lw := &logWriter{s: s, id: id}
@@ -1583,31 +1568,34 @@ func (s *Shop) Exec(ctx context.Context, id, command string, timeout time.Durati
 	return res, nil
 }
 
-// PortTarget is where one of a workspace's ports can be reached, for the
-// port proxy. It wakes a paused workspace, and use through the proxy keeps
-// it from being paused (marked at most every 15 s).
-func (s *Shop) PortTarget(ctx context.Context, id string, port int) (string, error) {
+// PortOpen checks a request for one of a workspace's ports. It wakes a
+// paused workspace, and use through the proxy keeps it from being paused
+// (marked at most every 15 s).
+func (s *Shop) PortOpen(ctx context.Context, id string, port int) error {
 	r, ok := s.get(id)
 	if !ok || r.Kind != "workspace" {
-		return "", errors.New("no such workspace")
+		return errors.New("no such workspace")
 	}
 	if r.State != Ready && r.State != Paused {
-		return "", fmt.Errorf("the workspace is %s, not ready", r.State)
+		return fmt.Errorf("the workspace is %s, not ready", r.State)
 	}
-	host := r.HostPorts[port]
-	if host == "" {
-		return "", fmt.Errorf("the workspace doesn't serve port %d (it asked for %v)", port, r.Spec.Ports)
+	listed := false
+	for _, p := range r.Spec.Ports {
+		listed = listed || p == port
+	}
+	if !listed {
+		return fmt.Errorf("the workspace doesn't serve port %d (it asked for %v)", port, r.Spec.Ports)
 	}
 	now := unix(s.now())
 	if r.State == Paused {
 		if err := s.dk.Unpause(ctx, r.Container); err != nil {
-			return "", fmt.Errorf("couldn't wake the workspace: %w", err)
+			return fmt.Errorf("couldn't wake the workspace: %w", err)
 		}
 		s.set(id, func(x *Run) { x.State, x.LastUsed = Ready, now })
 	} else if now-r.LastUsed >= 15 {
 		s.set(id, func(x *Run) { x.LastUsed = now })
 	}
-	return "http://" + net.JoinHostPort(s.cfg.PortHost, host), nil
+	return nil
 }
 
 // PutFile writes a file in a workspace under /work.
