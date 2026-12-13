@@ -928,3 +928,16 @@ func TestShop_HoldQueuedLocalRun(t *testing.T) {
 		t.Fatalf("release: %v %+v", err, r)
 	}
 }
+
+func TestHTTP_InfoShowsCallersToTheOwnerOnly(t *testing.T) {
+	s := newShop(t, testConfig(t, nil), nil)
+	owner, _ := s.Caller(ownerKey)
+	titan, _ := s.Caller(titanKey)
+	b, _ := json.Marshal(s.Info(owner))
+	if !strings.Contains(string(b), `"callers":[{"name":"titan"`) || strings.Contains(string(b), "Hash") {
+		t.Fatalf("owner info: %s", b)
+	}
+	if _, ok := s.Info(titan)["callers"]; ok {
+		t.Fatal("a caller saw the other callers' limits")
+	}
+}

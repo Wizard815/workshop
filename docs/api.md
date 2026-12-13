@@ -50,7 +50,7 @@ once more on the GPU worker if a CPU job fails with a GPU error (see
 | `GET /api/history?q=&log=&state=&kind=&gpu=&caller=&since=&until=&limit=&before=` | the history database: every run ever, newest first, kept after its folder is cleaned up. `log` searches the kept end of logs (not for the read key). Page with `before=<next_before>` |
 | `GET /api/history/{id}` | one run from the history, with the end of its log (not for the read key) |
 | `GET /api/stats?since=&caller=` | per caller: runs, states, GPU runs, GPU retries, CPU-minutes, average time |
-| `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered, your limits |
+| `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered (the owner also gets every caller's limits and default sizes), your limits |
 
 A run has `summary` (one plain line, no hosts or paths) and `link`
 (`/runs/<id>`) for posting elsewhere.

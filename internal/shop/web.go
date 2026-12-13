@@ -440,11 +440,15 @@ func (s *Shop) Info(c Caller) map[string]any {
 		g := s.defaultsFor(c, Spec{Command: "true", GPU: kind})
 		workers["gpu"] = map[string]any{"gpu": kind, "cpus": g.CPUs, "memory_mb": g.MemoryMB, "shm_mb": g.ShmMB, "retry": s.cfg.GPURetry}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"app": "workshop", "caller": c.Name, "workers": workers, "local": s.dk != nil, "forge": s.cfg.forgeOn(), "tests_repo": s.cfg.TestsRepo,
 		"gpus": gpus, "budget": s.Budget(), "default_image": s.cfg.DefaultImage, "max_minutes": s.cfg.MaxMinutes,
 		"mcp_url": strings.TrimRight(s.cfg.PublicURL, "/") + "/mcp", "gateway": "run-gateway/1",
 	}
+	if c.Owner { // the owner sees what each caller was given
+		out["callers"] = s.cfg.Callers
+	}
+	return out
 }
 
 func securityHeaders(h http.Handler) http.Handler {
