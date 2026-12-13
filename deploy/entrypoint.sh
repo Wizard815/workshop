@@ -7,7 +7,8 @@ set -u
 if [ -z "${WORKSHOP_DOCKER_HOST:-}" ]; then
   exec /usr/local/bin/workshop "$@"
 fi
-dockerd-entrypoint.sh --host="unix://$XDG_RUNTIME_DIR/docker.sock" &
+# "dockerd" first: otherwise the dind script also adds tcp://0.0.0.0:2375 (no TLS)
+dockerd-entrypoint.sh dockerd --host="unix://$XDG_RUNTIME_DIR/docker.sock" &
 docker_pid=$!
 trap 'kill -TERM "$docker_pid" ${app_pid:+"$app_pid"} 2>/dev/null' TERM INT
 i=0
