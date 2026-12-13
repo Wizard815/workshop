@@ -656,7 +656,7 @@ func (s *Shop) pickBackend(sp Spec, c Caller) (string, error) {
 		case sp.Keep:
 			return "", errors.New("workspaces live on Workshop's own Docker only, not on Forgejo runners")
 		case !sp.HasNetwork():
-			return "", errors.New("Forgejo jobs need the network to fetch their files: use backend local for network: false")
+			return "", errors.New("Forgejo jobs need the network to fetch their files: set network: true, or use backend local (runs are offline by default)")
 		case label == "":
 			return "", fmt.Errorf("no Forgejo runner label for %q in WORKSHOP_FORGE_RUNNERS", map[bool]string{true: sp.GPU, false: "cpu"}[sp.GPU != ""])
 		}
@@ -673,6 +673,9 @@ func (s *Shop) pickBackend(sp Spec, c Caller) (string, error) {
 		}
 		if sp.GPU != "" {
 			return "", fmt.Errorf("nothing here can run the %s GPU for %s: add it to WORKSHOP_LOCAL_GPUS or WORKSHOP_FORGE_RUNNERS", sp.GPU, c.Name)
+		}
+		if s.dk == nil && s.cfg.forgeOn() && !sp.Keep && !sp.HasNetwork() && (c.Owner || c.Limits.Network) {
+			return "", errors.New("this Workshop runs jobs only on Forgejo runners, and they need the network to fetch their files: set network: true (runs are offline by default)")
 		}
 		return "", fmt.Errorf("no backend %s may use can run this (local Docker: %v, Forgejo: %v)", c.Name, s.dk != nil, s.cfg.forgeOn())
 	}

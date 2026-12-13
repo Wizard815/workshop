@@ -221,6 +221,10 @@ func TestShop_LimitsPerCaller(t *testing.T) {
 	if _, err := s.Submit(context.Background(), titan, Spec{Command: "true", Image: "alpine:3.20", Network: &off}); err == nil || !strings.Contains(err.Error(), "no backend") {
 		t.Fatalf("want a no-backend refusal, got %v", err)
 	}
+	// The owner may turn the network on, so it is told how.
+	if _, err := s.Submit(context.Background(), Caller{Name: "owner", Owner: true}, Spec{Command: "true", Image: "alpine:3.20"}); err == nil || !strings.Contains(err.Error(), "network: true") {
+		t.Fatalf("want a network hint, got %v", err)
+	}
 	if _, ok := s.Caller("nope-nope-nope-nope-nope-nope"); ok {
 		t.Fatal("unknown key accepted")
 	}
