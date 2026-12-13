@@ -2,8 +2,8 @@
 
 Workshop starts throwaway containers for apps and AI agents: **jobs** (run
 once, give back the log, exit code and `/work/out`) and **workspaces** (stay
-up, exec, files, paused when quiet). They run on Workshop's own rootless
-Docker or on Forgejo runners. Go 1.24, one module, no build step for the page
+up, exec, files, paused when quiet). They run on Workshop's own
+Docker (root inside the container so it can enforce cgroups; runs are user-namespaced) or on Forgejo runners. Go 1.24, one module, no build step for the page
 (`internal/shop/page.html` is embedded).
 
 | Path | What |
@@ -19,7 +19,7 @@ Docker or on Forgejo runners. Go 1.24, one module, no build step for the page
 
 ## Rules
 
-- **Never the host's Docker.** Local runs go only to Workshop's own rootless Docker inside its container. No host socket, no host folders in runs.
+- **Never the host's Docker.** Local runs go only to Workshop's own Docker inside its container (userns-remap: root in a run is an unprivileged id). No host socket, no host folders in runs.
 - **Limits are Workshop's, per key.** Every caller has its own key and limits (`WORKSHOP_KEY_<NAME>`, `WORKSHOP_LIMITS_<NAME>`); Workshop never trusts a caller to say who the person is. Keys are kept as hashes.
 - **A caller sees only its own runs.** The owner and the read key see all. Listings carry no logs (they can hold secrets).
 - **Runs stay locked down:** all capabilities dropped except what package managers need, `no-new-privileges`, CPU, memory, pids and shm limits, low CPU weight and high OOM score. Files are copied in, never mounted.

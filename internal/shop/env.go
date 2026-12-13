@@ -59,6 +59,8 @@ func ConfigFromEnv(env []string) (Config, error) {
 		DockerHost:    get("WORKSHOP_DOCKER_HOST", ""),
 		TotalCPUs:     num("WORKSHOP_TOTAL_CPUS", 4),
 		TotalMemoryMB: int64(num("WORKSHOP_TOTAL_MEMORY_MB", 8192)),
+		MaxCPUs:       num("WORKSHOP_MAX_CPUS", 0),
+		MaxMemoryMB:   int64(num("WORKSHOP_MAX_MEMORY_MB", 0)),
 		BusyLoad:      num("WORKSHOP_BUSY_LOAD", 0.8),
 
 		ForgeURL:     get("FORGE_URL", ""),

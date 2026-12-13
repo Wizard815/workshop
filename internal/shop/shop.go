@@ -712,6 +712,9 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	if err := sp.check(c, s.cfg.gpuKinds(), s.cfg.MaxMinutes); err != nil {
 		return Run{}, err
 	}
+	if (s.cfg.MaxCPUs > 0 && sp.CPUs > s.cfg.MaxCPUs+1e-9) || (s.cfg.MaxMemoryMB > 0 && sp.MemoryMB > s.cfg.MaxMemoryMB) {
+		return Run{}, fmt.Errorf("asked for %v CPUs and %d MB, but one run may have at most %v CPUs and %d MB", sp.CPUs, sp.MemoryMB, s.cfg.MaxCPUs, s.cfg.MaxMemoryMB)
+	}
 	backend, err := s.pickBackend(sp, c)
 	if err != nil {
 		return Run{}, err
@@ -983,6 +986,37 @@ func (s *Shop) schedule() {
 	}
 }
 
+// hostCPUs is the machine's CPU count, which the load average is measured
+// against. Not runtime.NumCPU: Workshop pins itself to its own few CPUs.
+func hostCPUs() int {
+	if b, err := os.ReadFile("/sys/devices/system/cpu/online"); err == nil {
+		if n := countCPUs(strings.TrimSpace(string(b))); n > 0 {
+			return n
+		}
+	}
+	return runtime.NumCPU()
+}
+
+// countCPUs counts a CPU list like 0-21,44-65.
+func countCPUs(list string) int {
+	n := 0
+	for _, part := range strings.Split(list, ",") {
+		lo, hi, isRange := strings.Cut(part, "-")
+		a, err := strconv.Atoi(lo)
+		if err != nil {
+			return 0
+		}
+		b := a
+		if isRange {
+			if b, err = strconv.Atoi(hi); err != nil || b < a {
+				return 0
+			}
+		}
+		n += b - a + 1
+	}
+	return n
+}
+
 // loadavg reads the 1-minute load; tests replace it.
 var loadavg = func() (float64, bool) {
 	b, err := os.ReadFile("/proc/loadavg")
@@ -1006,8 +1040,9 @@ func (s *Shop) busy() string {
 	if !ok {
 		return ""
 	}
-	if per := l / float64(runtime.NumCPU()); per > s.cfg.BusyLoad {
-		return fmt.Sprintf("waiting: the machine is busy (load %.1f on %d cores), so tests wait their turn", l, runtime.NumCPU())
+	n := hostCPUs()
+	if per := l / float64(n); per > s.cfg.BusyLoad {
+		return fmt.Sprintf("waiting: the machine is busy (load %.1f on %d cores), so tests wait their turn", l, n)
 	}
 	return ""
 }

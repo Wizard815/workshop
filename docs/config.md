@@ -11,7 +11,10 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `WORKSHOP_ADDR` | `:8175` | listen address |
 | `WORKSHOP_DATA` | `/data` | runs, logs, `/work/out` files |
 | `WORKSHOP_DOCKER_HOST` | set in the image | Workshop's own Docker; empty = Forgejo only |
-| `WORKSHOP_TOTAL_CPUS`, `WORKSHOP_TOTAL_MEMORY_MB` | `4`, `8192` | room for all local runs together; more waits in a queue |
+| `WORKSHOP_TOTAL_CPUS`, `WORKSHOP_TOTAL_MEMORY_MB` | `4`, `8192` | room for all local runs together; more waits in a queue. The memory is also the hard ceiling of the runs' cgroup |
+| `WORKSHOP_MAX_CPUS`, `WORKSHOP_MAX_MEMORY_MB` | none | the most one run may ask for, the owner included |
+| `WORKSHOP_DOCKER_CPUS`, `WORKSHOP_DOCKER_MEMORY` (compose) | `WORKSHOP_TOTAL_CPUS`, `10g` | the whole container's cap: runs plus Workshop itself |
+| `WORKSHOP_CPUSET` (compose), `WORKSHOP_SELF_CPUS` | any, `1` | host CPUs Workshop may use. At boot it keeps the first `WORKSHOP_SELF_CPUS` for the app and its Docker and pins every run to the rest |
 | `WORKSHOP_BUSY_LOAD` | `0.8` | load per core above which local runs wait; `0` = off |
 | `WORKSHOP_IMAGE`, `WORKSHOP_CPUS`, `WORKSHOP_MEMORY_MB`, `WORKSHOP_MINUTES`, `WORKSHOP_HOURS` | `debian:bookworm-slim`, 1, 1024, 15, 8 | the CPU worker: defaults for what a request leaves out (kept within a caller's limits) |
 | `WORKSHOP_GPU`, `WORKSHOP_GPU_CPUS`, `WORKSHOP_GPU_MEMORY_MB`, `WORKSHOP_GPU_SHM_MB` | none, 4, 8192, 2048 | the GPU worker: what a request gets when it names no GPU but looks like it needs one (cuda, rocm, torch.cuda, `-ngl`, ...). Only for callers whose limits list that GPU |

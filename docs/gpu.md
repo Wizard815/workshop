@@ -35,8 +35,8 @@ back after. L.A.B (the benchboard) and ComfyUI stay on Argos for their GPU work.
 
 ## Not tested
 
-GPUs inside rootless Docker have not been tried on real hardware. The
-device files must be readable by the rootless user's mapped groups.
+Local GPUs have not been tried on real hardware. Runs are user-namespaced
+(userns-remap), so the device files must be readable by the run's mapped ids.
 
 ## The GPU worker
 

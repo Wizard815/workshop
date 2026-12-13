@@ -1,14 +1,54 @@
 #!/bin/sh
-# Workshop in one container: its own rootless Docker (where runs live) and
-# the app, both as the unprivileged user rootless (uid 1000). If either
-# stops, the other is stopped and the container exits, so Docker restarts
-# both. Set WORKSHOP_DOCKER_HOST= (empty) for a Forgejo-only Workshop.
+# Workshop in one container: its own Docker (where runs live) and the app.
+# If either stops, the other is stopped and the container exits, so Docker
+# restarts both. Set WORKSHOP_DOCKER_HOST= (empty) for a Forgejo-only Workshop.
+#
+# At boot Workshop splits the CPUs and memory it was given (compose cpuset,
+# cpus and mem_limit) with cgroup v2:
+#   /self  the app and its Docker: the first WORKSHOP_SELF_CPUS CPUs
+#   /jobs  every run: the other CPUs, and WORKSHOP_TOTAL_MEMORY_MB at most
+# and each run gets its own cgroup under /jobs with its cpus and memory_mb,
+# so a run can try to use more but is held to what it was given.
 set -u
+app() { exec su-exec workshop:workshop /usr/local/bin/workshop "$@"; }
 if [ -z "${WORKSHOP_DOCKER_HOST:-}" ]; then
-  exec /usr/local/bin/workshop "$@"
+  app "$@"
 fi
+
+cg=/sys/fs/cgroup
+parent=
+if [ -f "$cg/cgroup.controllers" ]; then
+  # 0-3,8-11 -> one CPU per line
+  cpus=$(tr ',' '\n' < "$cg/cpuset.cpus.effective" | awk -F- 'NF{e=($2=="")?$1:$2; for(i=$1;i<=e;i++)print i}')
+  n=$(echo "$cpus" | wc -l)
+  keep=${WORKSHOP_SELF_CPUS:-1}
+  if [ "$n" -le "$keep" ]; then
+    echo "workshop: only $n CPUs here, so the app and runs share them" >&2
+    self_cpus=$(echo "$cpus" | paste -sd, -); job_cpus=$self_cpus
+  else
+    self_cpus=$(echo "$cpus" | head -n "$keep" | paste -sd, -)
+    job_cpus=$(echo "$cpus" | tail -n +"$((keep + 1))" | paste -sd, -)
+  fi
+  mkdir -p "$cg/self" "$cg/jobs"
+  # cgroup v2: no processes in a cgroup that hands controllers down
+  for p in $(cat "$cg/cgroup.procs"); do echo "$p" > "$cg/self/cgroup.procs" 2>/dev/null || :; done
+  ctl=$(sed -e 's/ / +/g' -e 's/^/+/' < "$cg/cgroup.controllers")
+  echo "$ctl" > "$cg/cgroup.subtree_control"
+  echo "$self_cpus" > "$cg/self/cpuset.cpus"
+  echo "$job_cpus" > "$cg/jobs/cpuset.cpus"
+  if [ -n "${WORKSHOP_TOTAL_MEMORY_MB:-}" ]; then
+    echo $((WORKSHOP_TOTAL_MEMORY_MB * 1024 * 1024)) > "$cg/jobs/memory.max"
+  fi
+  [ -f "$cg/jobs/memory.swap.max" ] && echo 0 > "$cg/jobs/memory.swap.max"
+  echo "$ctl" > "$cg/jobs/cgroup.subtree_control"
+  parent=--cgroup-parent=/jobs
+  echo "workshop: app and Docker on CPU $self_cpus; runs on CPUs $job_cpus ($(echo "$job_cpus" | tr ',' '\n' | wc -l)), ${WORKSHOP_TOTAL_MEMORY_MB:-no} MB" >&2
+else
+  echo "workshop: no cgroup v2 here, so runs' CPU and memory are not enforced" >&2
+fi
+
 # "dockerd" first: otherwise the dind script also adds tcp://0.0.0.0:2375 (no TLS)
-dockerd-entrypoint.sh dockerd --host="unix://$XDG_RUNTIME_DIR/docker.sock" &
+dind dockerd --host="${WORKSHOP_DOCKER_HOST}" --group=workshop --userns-remap=default $parent &
 docker_pid=$!
 trap 'kill -TERM "$docker_pid" ${app_pid:+"$app_pid"} 2>/dev/null' TERM INT
 i=0
@@ -17,7 +57,7 @@ until docker info >/dev/null 2>&1; do
   i=$((i + 1)); [ "$i" -gt 120 ] && { echo "workshop: the inner Docker didn't start in 2 minutes" >&2; exit 1; }
   sleep 1
 done
-/usr/local/bin/workshop "$@" &
+su-exec workshop:workshop /usr/local/bin/workshop "$@" &
 app_pid=$!
 while kill -0 "$docker_pid" 2>/dev/null && kill -0 "$app_pid" 2>/dev/null; do sleep 2; done
 kill -TERM "$docker_pid" "$app_pid" 2>/dev/null

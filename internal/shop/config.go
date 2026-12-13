@@ -28,6 +28,8 @@ type Config struct {
 	DockerHost    string // Workshop's own Docker; "" = no local backend
 	TotalCPUs     float64
 	TotalMemoryMB int64
+	MaxCPUs       float64 // the most one run may ask for, anyone included; 0 = only the total
+	MaxMemoryMB   int64
 	BusyLoad      float64         // load per core above which local runs wait; 0 = off
 	GPUs          map[string]GPU  // how each GPU kind is passed in (both backends)
 	LocalGPUs     map[string]bool // kinds Workshop's own Docker has

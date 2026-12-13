@@ -195,6 +195,32 @@ func TestConfig_RefusesWeakOrSharedKeys(t *testing.T) {
 
 func init() { lateReport = 50 * time.Millisecond }
 
+func TestShop_CountCPUs(t *testing.T) {
+	for in, want := range map[string]int{"0-87": 88, "32-43,76-87": 24, "5": 1, "0-3,8": 5, "": 0, "x": 0, "3-1": 0} {
+		if got := countCPUs(in); got != want {
+			t.Errorf("countCPUs(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestShop_MaxPerRun(t *testing.T) {
+	cfg := testConfig(t, newFakeForge(t))
+	cfg.TotalCPUs, cfg.TotalMemoryMB, cfg.MaxCPUs, cfg.MaxMemoryMB = 23, 47*1024, 8, 24*1024
+	s := newShop(t, cfg, nil)
+	owner := Caller{Name: "owner", Owner: true}
+	for name, sp := range map[string]Spec{
+		"cpus":   {Command: "true", Image: "alpine:3.20", CPUs: 9, MemoryMB: 1024, Network: netOn()},
+		"memory": {Command: "true", Image: "alpine:3.20", CPUs: 1, MemoryMB: 24*1024 + 1, Network: netOn()},
+	} {
+		if _, err := s.Submit(context.Background(), owner, sp); err == nil || !strings.Contains(err.Error(), "one run may have at most") {
+			t.Errorf("%s: want the per-run cap even for the owner, got %v", name, err)
+		}
+	}
+	if _, err := s.Submit(context.Background(), owner, Spec{Command: "true", Image: "alpine:3.20", CPUs: 8, MemoryMB: 24 * 1024, Network: netOn()}); err != nil {
+		t.Fatalf("a run at the cap was refused: %v", err)
+	}
+}
+
 func TestShop_LimitsPerCaller(t *testing.T) {
 	s := newShop(t, testConfig(t, newFakeForge(t)), nil)
 	titan, _ := s.Caller(titanKey)

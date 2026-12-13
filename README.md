@@ -12,7 +12,7 @@ wrote to `/work/out`.
 - **Workspaces** stay up for hours, so an agent can run many commands, put
   and get files. They pause when quiet, and they end when their time is up.
   Give one a `session` name to get the same one back later.
-- **Two backends.** Workshop's own rootless Docker (one container, like
+- **Two backends.** Workshop's own Docker (one container, like
   B.M.O; capped so tests never slow the server), or a **Forgejo runner** (for
   the GPU box, with the run also in Forgejo's Actions tab).
 - **Named tests** live in a forge repo as `tests/<name>.yaml`, with their
@@ -55,8 +55,11 @@ curl -H "Authorization: Bearer $KEY" http://workshop:8175/api/runs -d '{
   need the internet `network=off` in their limits.
 - **Images without curl or wget** need the network on a Forgejo runner, to
   install curl before the job can fetch its files.
-- **Rootless Docker limits** need cgroup v2 delegation on the host. Check
-  the dashboard's peak CPU and memory once after you deploy.
+- **Limits are enforced by cgroup v2.** Each run gets its own cgroup with its
+  `cpus` and `memory_mb` (a run can try for more; it is held to its CPUs and
+  killed past its memory), all under one `/jobs` cgroup on the CPUs Workshop
+  doesn't keep for itself. Without cgroup v2 the log at boot says limits are
+  not enforced.
 - **Workshop restarted:** jobs that were running on its Docker are marked
   `error` (start them again). Workspaces and Forgejo jobs carry on.
 
