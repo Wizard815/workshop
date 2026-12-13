@@ -26,41 +26,51 @@ devices in compose) or `WORKSHOP_FORGE_RUNNERS` (a runner label).
 
 ## Places and nodes
 
-A place is a GPU kind on a machine (a node): `mi50` is this machine,
-`codebox/mi50` is codebox. `cpu` and `codebox/cpu` are CPU places. A runner
-label for another machine goes in `WORKSHOP_FORGE_RUNNERS` the same way:
-`codebox/mi50=codebox-gpu-1,codebox/cpu=codebox-cpu`. A label with no node
-in front counts as this machine.
-
-There is no node system yet. A node with no runner label for that place is
-"not connected" and is skipped. Workspaces run only on this machine for now,
-because ports need Workshop's own Docker.
+A place is a GPU kind on a machine (a node): `mi50` is this machine (the
+hub), `codebox/mi50` is codebox. `cpu` and `codebox/cpu` are CPU places.
+Another machine is reached as a connected node ([nodes.md](nodes.md):
+`"gpu": "codebox/mi50"` is `"node": "codebox", "gpu": "mi50"`), or else
+through a runner label for it in `WORKSHOP_FORGE_RUNNERS`:
+`codebox/mi50=codebox-gpu-1,codebox/cpu=codebox-cpu`. A connected node wins
+over its label; the label is used while the node is away. A label with no
+node in front counts as this machine. A named node that is neither is "not
+connected" and is skipped. Workspaces run here or on a connected node, never
+on a runner label; ports only here.
 
 ## gpu: "auto"
 
 `"gpu": "auto"` (or `"gpu"`) takes the first free place in order: the
-request's `gpu_order` (e.g. `["mi50", "p4"]`), else `WORKSHOP_GPU_ORDER`.
+request's `gpu_order` (e.g. `["mi50", "p4"]`), else `WORKSHOP_GPU_ORDER`
+(unset: this machine's kinds, then runner labels on other nodes, then
+connected nodes' GPUs). With `"node"` set, only that node's places count.
 Only places the caller's `gpus=` allow and that this run can reach count.
 If none is free, the run goes on the CPU. It never waits and never fails for
 that. The run's `gpu_reason` says what Workshop saw, for example:
 
 - `auto: p4 busy: util 100%; mi50 free (util 0%, 31.9 GiB free, 30 C)`
-- `auto: p4 busy: util 100%; mi50 busy: util 90%; codebox/mi50 free (...) → running on codebox`
+- `auto: p4 busy: util 100%; mi50 busy: util 90%; codebox/mi50 free (node reports not busy) → running on codebox`
 - `auto: no GPU free (mi50 busy: util 64%; p4 busy: util 100%), running on CPU`
 
 When the free GPU is on another node, the whole run goes there.
 
-A place is free when all of these hold:
+A place is reachable when this run can get there: on a connected node that
+is the node's rules (online, has that kind, fits its CPUs and memory, the
+caller's `nodes=` allow it, no ports). It is free when all of these hold:
 
-- It has a probe in `WORKSHOP_GPU_PROBE`. No probe: never free for auto
-  (naming it, `"gpu": "p4"`, still works).
+- A connected node is online and doesn't say it is busy. With no probe for
+  it that is enough: "node reports not busy".
+- Otherwise it has a probe in `WORKSHOP_GPU_PROBE`. No probe: never free for
+  auto (naming it, `"gpu": "p4"`, still works).
 - Util is at most `WORKSHOP_GPU_FREE_UTIL` (sysfs: the highest of 3 samples
   300 ms apart).
 - Free VRAM is at least the run's `vram_mb` (or `WORKSHOP_GPU_NEED_MB`). A
   status probe has no totals, so there it is VRAM in use at most
   `WORKSHOP_GPU_STATUS_MAX_MIB`, and the service must not call it busy.
 - It is cooler than `WORKSHOP_GPU_MAX_TEMP` (skipped if it can't be read).
-- Fewer than `WORKSHOP_GPU_SLOTS` of Workshop's own live runs are on it.
+- Only if `WORKSHOP_GPU_SLOTS` is above 0: fewer than that many of
+  Workshop's own live runs are on the card (kinds sharing a card, like
+  `mi50x2` and `mi50`, count together). The default is 0: cards are shared
+  by runs and apps, and only util, VRAM, temperature and status decide.
 - A status reading is at most 60 s old.
 
 Probes:
@@ -83,14 +93,18 @@ WORKSHOP_GPU_STATUS_URL=http://192.168.20.5:8071/gpu.json
 Argos already steps around VRAM other apps hold, so Workshop only stays off
 busy cards. MI50 #1 has no probe and isn't in the order, so auto never takes it.
 
-`GET /api/gpus` (and MCP `list_gpus`) shows each place, where it runs, its
-probe and a live reading.
+`GET /api/gpus` (and MCP `list_gpus`) shows each place, connected nodes'
+too, where it runs (`local`, `node:<name>`, `forge:<label>`), its probe, a
+live reading, and whether it is free and why.
 
 ## CPU places
 
-A CPU run goes to the first place in the request's `cpu_order` (or
-`cpu_node`), else `WORKSHOP_CPU_ORDER` (default `local`), that it can reach.
-A run that needs a GPU goes where its GPU is, whatever the CPU order says.
+A CPU run goes to the request's `node`, else the first place in its
+`cpu_order` (or `cpu_node`), else `WORKSHOP_CPU_ORDER`, that it can reach.
+`WORKSHOP_CPU_ORDER` defaults to `local`, or with nodes to none: the place
+with the most room ([nodes.md](nodes.md)). A run that needs a GPU goes where
+its GPU is, whatever the CPU order says: if the CPU pick is here but the first
+free GPU is on codebox, the whole run goes to codebox.
 
 ## MI50s belong to Argos
 

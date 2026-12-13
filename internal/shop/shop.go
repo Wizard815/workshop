@@ -97,9 +97,16 @@ type Run struct {
 	AutoSize  bool   `json:"auto_size,omitempty"`
 	GPUPicked bool   `json:"gpu_picked,omitempty"`
 	GPUReason string `json:"gpu_reason,omitempty"`
-	Node      string `json:"node,omitempty"` // local (this machine) or another node
 	RetryOf   string `json:"retry_of,omitempty"`
 	RetriedAs string `json:"retried_as,omitempty"`
+
+	// Node is where it went: local (this machine) or another node's name
+	// (backend node, or forge through that node's runner label). On a
+	// node: how much of its log the hub has, when the start was last
+	// handed over.
+	Node     string `json:"node,omitempty"`
+	NodeLog  int64  `json:"node_log,omitempty"`
+	NodeSent int64  `json:"node_sent,omitempty"`
 
 	Container string `json:"container,omitempty"`
 	JT        string `json:"jt,omitempty"` // one-off key for the runner; never shown
@@ -162,14 +169,13 @@ type Shop struct {
 	portRP   *httputil.ReverseProxy
 	portDial func(ctx context.Context, r Run, port int) (net.Conn, error)
 
+	nodes   *nodeHub     // other PCs in node mode
 	db      *store.Store // run history (history.db)
 	closeDB sync.Once
 
-	// The GPU picker: probe reads a place (tests swap it), nodes reaches
-	// other machines (a stub until the node system), pickMu keeps two
-	// picks from taking the same slot.
+	// The GPU picker: probe reads a place (tests swap it), pickMu keeps
+	// two picks from taking the same slot.
 	probe  probeFunc
-	nodes  Nodes
 	pickMu sync.Mutex
 }
 
@@ -202,8 +208,8 @@ func New(cfg Config, dk *docker.Client, fj *forge.Client) (*Shop, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Shop{cfg: cfg, dk: dk, fj: fj, db: db, runs: map[string]*Run{}, stop: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), now: time.Now, quit: make(chan struct{})}
-	s.probe, s.nodes = s.readProbe, noNodes{}
+	s := &Shop{cfg: cfg, dk: dk, fj: fj, db: db, nodes: &nodeHub{m: map[string]*nodeState{}}, runs: map[string]*Run{}, stop: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), now: time.Now, quit: make(chan struct{})}
+	s.probe = s.readProbe
 	dirs, _ := os.ReadDir(filepath.Join(cfg.DataDir, "runs"))
 	for _, d := range dirs {
 		b, err := os.ReadFile(filepath.Join(cfg.DataDir, "runs", d.Name(), "run.json"))
@@ -338,6 +344,17 @@ func (s *Shop) end(id, state, msg string, exit *int) bool {
 		s.kick()
 	}
 	return done
+}
+
+// poke wakes a node's long poll so it picks up new work at once.
+func (s *Shop) poke(name string) {
+	s.nodes.mu.Lock()
+	n := s.nodes.get(name)
+	s.nodes.mu.Unlock()
+	select {
+	case n.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *Shop) kick() {
@@ -625,7 +642,7 @@ func (s *Shop) gpuWorker(c Caller) string {
 		}
 		return ""
 	}
-	if kind == "" || kind == "none" || !s.cfg.gpuKinds()[kind] {
+	if kind == "" || kind == "none" || !s.gpuKinds()[kind] {
 		return ""
 	}
 	if !c.Owner && !has(c.Limits.GPUs, kind) {
@@ -645,28 +662,97 @@ func firstLine(s string, n int) string {
 	return s
 }
 
-// pickBackendOn chooses the backend for a spec on a node. Another node is
-// reached through a Forgejo runner label for it (node/kind), or the node
-// system when there is one.
-func (s *Shop) pickBackendOn(sp Spec, c Caller, node string) (string, error) {
-	if node != localNode && node != "" {
-		if s.cfg.runnerFor(node, sp.GPU) == "" {
-			if sp.Keep {
-				return "", fmt.Errorf("node %s: workspaces run only on this machine for now (ports need Workshop's own Docker)", node)
-			}
-			return s.nodes.Backend(node, sp.GPU, sp)
+// wantNode reads Spec.Node: "" (or "auto") = any place, "here" (or
+// "local") = this machine, else a node's name.
+func wantNode(n string) string {
+	switch n {
+	case "", "auto":
+		return ""
+	case "here", localNode:
+		return localNode
+	}
+	return n
+}
+
+// isNode says whether name is a node of this hub (WORKSHOP_NODEKEY_<NAME>).
+func (s *Shop) isNode(name string) bool {
+	for _, n := range s.cfg.Nodes {
+		if n.Name == name {
+			return true
 		}
+	}
+	return false
+}
+
+// pickBackendOn chooses the backend for a spec on a node: "" = any place
+// (this machine or the connected node with the most room), localNode =
+// this machine, else that node. It returns local, forge or node:<name>.
+// Another node is reached as a connected node (the node system), or else
+// through a Forgejo runner label for it (node/kind).
+func (s *Shop) pickBackendOn(sp Spec, c Caller, node string) (string, error) {
+	allowed := func(b string) bool { return c.Owner || has(c.Limits.Backends, b) }
+	hub := len(s.cfg.Nodes) > 0
+	mayHere := !hub || c.Owner || has(c.Limits.Nodes, "here") || has(c.Limits.Nodes, "*")
+	far := node != "" && node != localNode
+	label := s.cfg.runnerFor(node, sp.GPU)
+	if sp.Backend == "node" && !hub {
+		return "", errors.New("this Workshop has no nodes (WORKSHOP_NODEKEY_<NAME>)")
+	}
+	if sp.Backend == "node" && node == localNode {
+		return "", errors.New("backend node runs on another PC, not here: leave node out or name one")
+	}
+	toNode := func(want string) (string, error) {
+		if !allowed("local") && !allowed("node") {
+			return "", fmt.Errorf("%s may not use Workshop's Docker or its nodes", c.Name)
+		}
+		if want != "" && len(sp.Ports) > 0 {
+			return "", errors.New("ports work only on this Workshop's own workspaces, not on nodes yet")
+		}
+		t := sp
+		t.Node = want
+		return s.pickPlace(t, c, want == "" && sp.Backend != "node" && s.dk != nil && (sp.GPU == "" || s.cfg.LocalGPUs[sp.GPU]) && allowed("local") && mayHere)
+	}
+	switch {
+	case far && s.isNode(node) && sp.Backend != "forge":
+		place, err := toNode(node)
+		if err == nil || label == "" || sp.Backend != "auto" || sp.Keep {
+			return place, err
+		}
+		// Not reachable now as a node, but it has a runner label: below.
+	case far && sp.Backend == "node":
+		return "", fmt.Errorf("no node named %q (WORKSHOP_NODEKEY_<NAME> on the hub)", node)
+	case far && label == "":
+		if s.cfg.nodes()[node] {
+			return "", fmt.Errorf("node %s: not connected", node)
+		}
+		return "", fmt.Errorf("no node named %q (WORKSHOP_NODEKEY_<NAME> on the hub)", node)
+	case node == "" && hub && sp.Backend != "forge" && sp.Backend != "local":
+		// Nodes count as the local backend spread over more PCs.
+		place, err := toNode("")
+		if err != nil || place != "" {
+			return place, err
+		}
+		if sp.Backend == "node" {
+			return "", fmt.Errorf("no connected node can run it (%g CPUs, %d MB%s)", sp.CPUs, sp.MemoryMB, map[bool]string{true: ", GPU " + sp.GPU, false: ""}[sp.GPU != ""])
+		}
+	}
+	if far {
+		// A runner label for that node.
 		if sp.Backend == "local" {
 			return "", fmt.Errorf("backend local is this machine, not node %s", node)
 		}
 		if sp.Keep {
-			return "", fmt.Errorf("node %s: workspaces run only on this machine for now (ports need Workshop's own Docker)", node)
+			return "", fmt.Errorf("node %s: workspaces run only on this machine for now, or on a connected node (it has only a runner label)", node)
 		}
 	}
-	localOK := s.dk != nil && (sp.GPU == "" || s.cfg.LocalGPUs[sp.GPU]) && (node == localNode || node == "")
-	label := s.cfg.runnerFor(node, sp.GPU)
+	localOK := s.dk != nil && (sp.GPU == "" || s.cfg.LocalGPUs[sp.GPU]) && !far
 	forgeOK := s.cfg.forgeOn() && s.fj != nil && label != "" && !sp.Keep && sp.HasNetwork()
-	allowed := func(b string) bool { return c.Owner || has(c.Limits.Backends, b) }
+	if localOK && !mayHere {
+		if sp.Backend == "local" || !forgeOK {
+			return "", fmt.Errorf("%s may not run here, only on nodes", c.Name)
+		}
+		localOK = false
+	}
 	switch sp.Backend {
 	case "local":
 		if !localOK {
@@ -709,7 +795,7 @@ func (s *Shop) pickBackendOn(sp Spec, c Caller, node string) (string, error) {
 		}
 		return "", fmt.Errorf("no backend %s may use can run this (local Docker: %v, Forgejo: %v)", c.Name, s.dk != nil, s.cfg.forgeOn())
 	}
-	return "", fmt.Errorf("backend %q: use local, forge or auto", sp.Backend)
+	return "", fmt.Errorf("backend %q: use local, node, forge or auto", sp.Backend)
 }
 
 // Submit checks a request, then queues it. The run starts in the background.
@@ -749,7 +835,7 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	if why != "" {
 		gpuWhy = strings.TrimSpace(strings.TrimPrefix(gpuWhy+"; "+why, "; "))
 	}
-	if err := sp.check(c, s.cfg.gpuKinds(), s.cfg.MaxMinutes); err != nil {
+	if err := sp.check(c, s.gpuKinds(), s.cfg.MaxMinutes); err != nil {
 		return Run{}, err
 	}
 	if (s.cfg.MaxCPUs > 0 && sp.CPUs > s.cfg.MaxCPUs+1e-9) || (s.cfg.MaxMemoryMB > 0 && sp.MemoryMB > s.cfg.MaxMemoryMB) {
@@ -758,6 +844,12 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	backend, err := s.pickBackendOn(sp, c, node)
 	if err != nil {
 		return Run{}, err
+	}
+	if name, ok := strings.CutPrefix(backend, "node:"); ok {
+		backend, node = "node", name
+	}
+	if node == "" {
+		node = localNode
 	}
 	if sp.Models {
 		switch {
@@ -775,6 +867,9 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	now := s.now()
 	r := &Run{ID: newID(), Caller: c.Name, Kind: "job", Backend: backend, State: Queued, Spec: sp, Created: unix(now),
 		AutoGPU: autoGPU, AutoSize: autoSize, RetryOf: retryOf, GPUReason: gpuWhy, GPUPicked: picked, Node: node}
+	if backend == "node" {
+		r.Runner = node
+	}
 	if sp.Keep {
 		r.Kind = "workspace"
 	}
@@ -832,8 +927,14 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	s.save(r)
 	v := r.view()
 	s.mu.Unlock()
-	s.appendLog(r.ID, fmt.Sprintf("== workshop: %s %s from %s on %s%s: %s, %g CPUs, %d MB%s\n", r.Kind, r.ID, c.Name, backend,
-		map[bool]string{true: " (node " + node + ")", false: ""}[node != localNode], sp.Image, sp.CPUs, sp.MemoryMB,
+	where := backend
+	switch {
+	case backend == "node":
+		where = "node " + node
+	case node != localNode:
+		where += " (node " + node + ")"
+	}
+	s.appendLog(r.ID, fmt.Sprintf("== workshop: %s %s from %s on %s: %s, %g CPUs, %d MB%s\n", r.Kind, r.ID, c.Name, where, sp.Image, sp.CPUs, sp.MemoryMB,
 		map[bool]string{true: ", GPU " + sp.GPU, false: ""}[sp.GPU != ""]))
 	if gpuWhy != "" {
 		s.appendLog(r.ID, "== workshop: "+gpuWhy+"\n")
@@ -842,9 +943,12 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 		s.appendLog(r.ID, "== workshop: "+r.Note+"\n")
 		return v, nil
 	}
-	if backend == "forge" {
+	switch backend {
+	case "forge":
 		s.goBG(func() { s.runForge(r.ID) })
-	} else {
+	case "node":
+		s.poke(node)
+	default:
 		s.kick()
 	}
 	return v, nil
@@ -918,6 +1022,9 @@ func (s *Shop) Cancel(id, why string) (Run, error) {
 	state := Cancelled
 	if r.Kind == "workspace" {
 		state = Ended
+	}
+	if r.Backend == "node" {
+		s.enqueue(r.Node, nodeTask{ID: newKey()[:16], Kind: "cancel", Run: id})
 	}
 	if r.Backend == "forge" && r.ForgeRun > 0 && s.fj != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1150,6 +1257,8 @@ func (s *Shop) Recover(ctx context.Context) {
 		switch {
 		case r.State == Held:
 			// still held: a release or its start time sends it
+		case r.Backend == "node":
+			// its node reports in and carries on
 		case r.Backend == "forge" && r.State == Waiting || r.Backend == "forge" && r.State == Running:
 			id := r.ID
 			s.goBG(func() { s.watchForge(id) })
@@ -1234,6 +1343,12 @@ func (s *Shop) fetchRepo(ctx context.Context, sp Spec) (io.ReadCloser, error) {
 }
 
 func (s *Shop) inTar(ctx context.Context, r *Run) ([]byte, error) {
+	if r.Backend == "local" {
+		// On a node the hub sends in.tar ahead of the run.
+		if b, err := os.ReadFile(filepath.Join(s.dir(r.ID), "in.tar")); err == nil {
+			return b, nil
+		}
+	}
 	rc, err := s.fetchRepo(ctx, r.Spec)
 	if err != nil {
 		return nil, err
@@ -1626,6 +1741,9 @@ func (s *Shop) Exec(ctx context.Context, id, command string, timeout time.Durati
 	if strings.TrimSpace(command) == "" {
 		return ExecResult{}, errors.New("command is empty")
 	}
+	if r.Backend == "node" {
+		return s.nodeExec(ctx, r, command, timeout)
+	}
 	if r.State == Paused {
 		if err := s.dk.Unpause(ctx, r.Container); err != nil {
 			return ExecResult{}, fmt.Errorf("couldn't wake the workspace: %w", err)
@@ -1671,6 +1789,9 @@ func (s *Shop) PortOpen(ctx context.Context, id string, port int) error {
 	if r.State != Ready && r.State != Paused {
 		return fmt.Errorf("the workspace is %s, not ready", r.State)
 	}
+	if r.Backend == "node" {
+		return errors.New("ports work only on this Workshop's own workspaces, not on nodes yet")
+	}
 	listed := false
 	for _, p := range r.Spec.Ports {
 		listed = listed || p == port
@@ -1703,6 +1824,9 @@ func (s *Shop) PutFile(ctx context.Context, id, p string, data []byte) error {
 	if len(data) > 64<<20 {
 		return errors.New("over 64 MB: put big files in a repo")
 	}
+	if r.Backend == "node" {
+		return s.nodePut(ctx, r, rel, data)
+	}
 	if r.State == Paused {
 		_ = s.dk.Unpause(ctx, r.Container)
 	}
@@ -1725,6 +1849,9 @@ func (s *Shop) GetFile(ctx context.Context, id, p string, max int64) ([]byte, er
 	rel, err := cleanRel(p)
 	if err != nil {
 		return nil, err
+	}
+	if r.Backend == "node" {
+		return s.nodeGet(ctx, r, rel, max)
 	}
 	if r.State == Paused {
 		_ = s.dk.Unpause(ctx, r.Container)
@@ -1841,9 +1968,12 @@ func (s *Shop) releaseLocked(r *Run) {
 // send starts a run that just joined the queue (call without s.mu).
 func (s *Shop) send(r Run, why string) {
 	s.appendLog(r.ID, "== workshop: "+why+"\n")
-	if r.Backend == "forge" {
+	switch r.Backend {
+	case "forge":
 		s.goBG(func() { s.runForge(r.ID) })
-	} else {
+	case "node":
+		s.poke(r.Node)
+	default:
 		s.kick()
 	}
 }

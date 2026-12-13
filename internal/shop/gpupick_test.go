@@ -100,7 +100,7 @@ func TestConfig_GPUPicker(t *testing.T) {
 	if got := strings.Join(c.GPUOrder, ","); got != "mi50,p4,codebox/mi50" {
 		t.Fatalf("default order %s", got)
 	}
-	if c.GPUFreeUtil != 10 || c.GPUNeedMB != 2048 || c.GPUStatusMaxMiB != 1024 || c.GPUMaxTemp != 80 || c.GPUSlots != 1 || c.GPUStatusURL != "" {
+	if c.GPUFreeUtil != 10 || c.GPUNeedMB != 2048 || c.GPUStatusMaxMiB != 1024 || c.GPUMaxTemp != 80 || c.GPUSlots != 0 || c.GPUStatusURL != "" {
 		t.Fatalf("defaults %+v", c)
 	}
 	if strings.Join(c.CPUOrder, ",") != "local" || c.DefaultGPU != "auto" {
@@ -137,7 +137,7 @@ func TestConfig_GPUPicker(t *testing.T) {
 		{"WORKSHOP_GPU_PROBE=codebox/mi50=sysfs:0000:b1:00.0", "this machine only"},
 		{"WORKSHOP_GPU_PROBE=p4=smi:0", "sysfs:<pci address> or status"},
 		{"WORKSHOP_GPU_PROBE=rtx=status:x", "not a GPU kind"},
-		{"WORKSHOP_GPU_SLOTS=0", "WORKSHOP_GPU_SLOTS"},
+		{"WORKSHOP_GPU_SLOTS=-1", "WORKSHOP_GPU_SLOTS"},
 		{"WORKSHOP_GPU_FREE_UTIL=200", "WORKSHOP_GPU_FREE_UTIL"},
 		{"WORKSHOP_CPU_ORDER=codebox/mi50", "WORKSHOP_CPU_ORDER"},
 		{"WORKSHOP_GPU_STATUS_URL=ftp://x", "WORKSHOP_GPU_STATUS_URL"},
@@ -502,5 +502,101 @@ func TestSameCard_SharedDevice(t *testing.T) {
 		if got := c.sameCard(tc.a, tc.b); got != tc.want {
 			t.Errorf("sameCard(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+// connect makes name a node of the hub that has just synced with info.
+func connect(s *Shop, name string, info NodeInfo) {
+	if !s.isNode(name) {
+		s.cfg.Nodes = append(s.cfg.Nodes, NodeKey{Name: name})
+	}
+	s.nodes.mu.Lock()
+	n := s.nodes.get(name)
+	n.info, n.seen = info, s.now()
+	s.nodes.mu.Unlock()
+}
+
+func TestShop_GPUPickConnectedNode(t *testing.T) {
+	s, f := pickShop(t)
+	bmo := callerOf(t, s, "bmo")
+	owner := Caller{Name: "owner", Owner: true}
+	f.set("nvidia", p4Busy)
+	f.set("0000:b1:00.0", GPUReading{Util: 90, UsedMiB: 9000, TotalMiB: 32752})
+	delete(s.cfg.GPUProbes, "codebox/mi50") // the node's own word counts
+	s.cfg.GPUSlots = 0                      // shared cards, the default
+	connect(s, "codebox", NodeInfo{CPUs: 8, MemoryMB: 16384, GPUs: []string{"mi50"}})
+
+	// This machine's GPUs are busy, codebox (a connected node) isn't: the
+	// whole run goes there as a node run, not through its runner label.
+	r, err := s.Submit(context.Background(), bmo, Spec{Command: "true", GPU: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Spec.GPU != "mi50" || r.Node != "codebox" || r.Backend != "node" || r.Runner != "codebox" ||
+		r.GPUReason != "auto: p4 busy: util 100%; mi50 busy: util 90%; codebox/mi50 free (node reports not busy) → running on codebox" {
+		t.Fatalf("node: %s %s %s %q", r.Spec.GPU, r.Node, r.Backend, r.GPUReason)
+	}
+	// Workspaces may go to a connected node too.
+	w, err := s.Submit(context.Background(), bmo, Spec{Keep: true, GPU: "auto"})
+	if err != nil || w.Backend != "node" || w.Node != "codebox" || w.Spec.GPU != "mi50" {
+		t.Fatalf("workspace: %v %+v", err, w)
+	}
+	// A CPU place on the node: codebox/cpu, or node: codebox.
+	for _, sp := range []Spec{{Command: "true", CPUOrder: []string{"codebox/cpu"}}, {Command: "true", Node: "codebox"}} {
+		r, err = s.Submit(context.Background(), owner, sp)
+		if err != nil || r.Backend != "node" || r.Node != "codebox" || r.Spec.GPU != "" {
+			t.Fatalf("cpu on node %+v: %v %+v", sp, err, r)
+		}
+	}
+	// The models folder stays here.
+	s.cfg.Models = "/models"
+	if _, err := s.Submit(context.Background(), owner, Spec{Command: "true", Models: true, Node: "codebox"}); err == nil || !strings.Contains(err.Error(), "models: only on Workshop's own Docker") {
+		t.Fatalf("models on a node: %v", err)
+	}
+	// /api/gpus lists the node's place.
+	var g GPUPlace
+	for _, x := range s.GPUs(owner)["gpus"].([]GPUPlace) {
+		if x.Place == "codebox/mi50" {
+			g = x
+		}
+	}
+	if g.Node != "codebox" || g.Where != "node:codebox" || !g.Free || g.Why != "codebox/mi50 free (node reports not busy)" || g.Runs != 2 {
+		t.Fatalf("gpus: %+v", g)
+	}
+	// A busy node isn't free; its probe, when there is one, decides.
+	connect(s, "codebox", NodeInfo{CPUs: 8, MemoryMB: 16384, GPUs: []string{"mi50"}, Busy: "load"})
+	r, _ = s.Submit(context.Background(), bmo, Spec{Command: "true", GPU: "auto"})
+	if r.Spec.GPU != "" || !strings.Contains(r.GPUReason, `codebox/mi50 busy: node codebox says "load"`) {
+		t.Fatalf("busy node: %q", r.GPUReason)
+	}
+	connect(s, "codebox", NodeInfo{CPUs: 8, MemoryMB: 16384, GPUs: []string{"mi50"}})
+	s.cfg.GPUProbes["codebox/mi50"] = GPUProbe{Type: "status", Ref: "amd0", URL: "http://codebox:8071/gpu.json"}
+	f.set("amd0", GPUReading{Util: 99, UsedMiB: 9000, TotalMiB: 32752})
+	r, _ = s.Submit(context.Background(), bmo, Spec{Command: "true", GPU: "auto"})
+	if r.Spec.GPU != "" || !strings.Contains(r.GPUReason, "codebox/mi50 busy: util 99%") {
+		t.Fatalf("probe on a node: %q", r.GPUReason)
+	}
+}
+
+func TestShop_GPUSharedByDefault(t *testing.T) {
+	s, _ := pickShop(t)
+	owner := Caller{Name: "owner", Owner: true}
+	s.cfg.GPUOrder, s.cfg.GPUSlots = []string{"mi50"}, 0
+	a, _ := s.Submit(context.Background(), owner, Spec{Command: "true", GPU: "auto"})
+	b, _ := s.Submit(context.Background(), owner, Spec{Command: "true", GPU: "auto"})
+	if a.Spec.GPU != "mi50" || b.Spec.GPU != "mi50" {
+		t.Fatalf("shared: %q / %q", a.GPUReason, b.GPUReason)
+	}
+	// A positive slot count still caps, counting kinds that share the card.
+	s.cfg.GPUs["mi50x2"] = GPU{Devices: []string{"/dev/kfd", "/dev/dri/card1", "/dev/dri/card3"}}
+	s.cfg.LocalGPUs["mi50x2"] = true
+	s.cfg.GPUSlots = 2
+	s.Cancel(b.ID, "test")
+	if _, err := s.Submit(context.Background(), owner, Spec{Command: "true", GPU: "mi50x2"}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := s.Submit(context.Background(), owner, Spec{Command: "true", GPU: "auto"})
+	if c.Spec.GPU != "" || !strings.Contains(c.GPUReason, "mi50: 2 Workshop run on it (slots 2)") {
+		t.Fatalf("capped: %q", c.GPUReason)
 	}
 }

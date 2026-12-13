@@ -10,6 +10,7 @@ Docker (root inside the container so it can enforce cgroups; runs are user-names
 |---|---|
 | `cmd/workshop` | startup and shutdown |
 | `internal/shop` | runs, limits per caller, both backends, `/api`, `/mcp`, the gateway backend, the page |
+| `internal/shop/node.go`, `nodeagent.go` | nodes: the hub's side (`/node/*`, placement) and a node's side (dials the hub, runs on its own Docker) |
 | `internal/shop/script.go` | the run script inside every container, and the Forgejo job script |
 | `internal/guard` | the filter between the app and its Docker (`workshop guard`): an allowlist of calls, every create and exec checked |
 | `internal/docker` | minimal Docker Engine API client (from B.M.O, plus pull, logs, exec, archive out, pause) |

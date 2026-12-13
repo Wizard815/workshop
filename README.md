@@ -15,6 +15,9 @@ wrote to `/work/out`.
 - **Two backends.** Workshop's own Docker (one container, like
   B.M.O; capped so tests never slow the server), or a **Forgejo runner** (for
   the GPU box, with the run also in Forgejo's Actions tab).
+- **Nodes:** other PCs in the hive (codebox, say) run the same image in node
+  mode. They dial out to this Workshop and take jobs and workspaces when
+  they have more room or the GPU a run needs ([docs/nodes.md](docs/nodes.md)).
 - **Named tests** live in a forge repo as `tests/<name>.yaml`, with their
   files and data in `tests/<name>/`.
 - **One key per caller, with limits** (CPUs, memory, GPU, minutes, images,
@@ -45,6 +48,7 @@ curl -H "Authorization: Bearer $KEY" http://workshop:8175/api/runs -d '{
 - [docs/api.md](docs/api.md): `/api`, `/mcp` tools, the run gateway op, what comes back
 - [docs/forgejo.md](docs/forgejo.md): Forgejo runners and the tests repo
 - [docs/apps.md](docs/apps.md): how T.I.T.A.N, A.U.T.O, Overseer, FAITH, Studio and L.A.B (the labs Live Argos Board) use it
+- [docs/nodes.md](docs/nodes.md): other PCs as nodes (the hive)
 - [docs/gpu.md](docs/gpu.md): GPUs, and why MI50s go through Argos
 - [docs/gateway.md](docs/gateway.md): the shared run gateway contract
 

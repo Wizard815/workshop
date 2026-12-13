@@ -126,7 +126,7 @@ func ConfigFromEnv(env []string) (Config, error) {
 	c.GPUNeedMB = int64(num("WORKSHOP_GPU_NEED_MB", 2048))
 	c.GPUStatusMaxMiB = int64(num("WORKSHOP_GPU_STATUS_MAX_MIB", 1024))
 	c.GPUMaxTemp = num("WORKSHOP_GPU_MAX_TEMP", 80)
-	c.GPUSlots = int(num("WORKSHOP_GPU_SLOTS", 1))
+	c.GPUSlots = int(num("WORKSHOP_GPU_SLOTS", 0))
 	switch {
 	case c.GPUFreeUtil < 0 || c.GPUFreeUtil > 100:
 		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU_FREE_UTIL=%g: a percent from 0 to 100", c.GPUFreeUtil))
@@ -134,8 +134,8 @@ func ConfigFromEnv(env []string) (Config, error) {
 		errs = append(errs, "WORKSHOP_GPU_NEED_MB and WORKSHOP_GPU_STATUS_MAX_MIB can't be below 0")
 	case c.GPUMaxTemp < 0:
 		errs = append(errs, "WORKSHOP_GPU_MAX_TEMP can't be below 0 (0 = no check)")
-	case c.GPUSlots < 1:
-		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU_SLOTS=%d: give 1 or more", c.GPUSlots))
+	case c.GPUSlots < 0:
+		errs = append(errs, fmt.Sprintf("WORKSHOP_GPU_SLOTS=%d: give 0 (no limit: cards are shared) or more", c.GPUSlots))
 	}
 	if probes, err := ParseGPUProbes(get("WORKSHOP_GPU_PROBE", ""), gpus); err != nil {
 		errs = append(errs, "WORKSHOP_GPU_PROBE: "+err.Error())
@@ -150,6 +150,7 @@ func ConfigFromEnv(env []string) (Config, error) {
 		}
 	}
 	if v := get("WORKSHOP_GPU_ORDER", ""); v != "" {
+		c.GPUOrderSet = true
 		for _, p := range splitList(v) {
 			node, kind, err := parsePlace(p, gpus)
 			if err != nil {
@@ -159,7 +160,8 @@ func ConfigFromEnv(env []string) (Config, error) {
 			c.GPUOrder = append(c.GPUOrder, placeName(node, kind))
 		}
 	} else {
-		// This machine's kinds as WORKSHOP_GPUS lists them, then other nodes'.
+		// This machine's kinds as WORKSHOP_GPUS lists them, then other nodes'
+		// runner labels; connected nodes' GPUs follow when a run picks.
 		c.GPUOrder = gpuNames(get("WORKSHOP_GPUS", ""))
 		var far []string
 		for k := range c.ForgeRunners {
@@ -170,7 +172,54 @@ func ConfigFromEnv(env []string) (Config, error) {
 		sort.Strings(far)
 		c.GPUOrder = append(c.GPUOrder, far...)
 	}
-	for _, n := range splitList(get("WORKSHOP_CPU_ORDER", localNode)) {
+	// Node mode: this Workshop is a node of another one.
+	c.HubURL, c.NodeName, c.NodeKey = strings.TrimRight(get("WORKSHOP_HUB_URL", ""), "/"), strings.ToLower(get("WORKSHOP_NODE_NAME", "")), get("WORKSHOP_NODE_KEY", "")
+	if c.HubURL != "" {
+		switch {
+		case !reName.MatchString(c.NodeName) || c.NodeName == "here" || c.NodeName == "auto":
+			errs = append(errs, "WORKSHOP_NODE_NAME: this node's name (letters, digits, - and _, not here or auto), the same name the hive uses for this PC")
+		case len(c.NodeKey) < 24:
+			errs = append(errs, "WORKSHOP_NODE_KEY is shorter than 24 characters: use the key you set as WORKSHOP_NODEKEY_"+strings.ToUpper(c.NodeName)+" on the hub")
+		case c.DockerHost == "":
+			errs = append(errs, "a node runs jobs on its own Docker: set WORKSHOP_DOCKER_HOST")
+		}
+	}
+	// Nodes this hub accepts: WORKSHOP_NODEKEY_<NAME>=<key>.
+	nodeSeen := map[[32]byte]string{}
+	var nodeNames []string
+	for k := range vals {
+		if n, ok := strings.CutPrefix(k, "WORKSHOP_NODEKEY_"); ok && n != "" {
+			nodeNames = append(nodeNames, n)
+		}
+	}
+	sort.Strings(nodeNames)
+	for _, n := range nodeNames {
+		key, name := vals["WORKSHOP_NODEKEY_"+n], strings.ToLower(n)
+		switch {
+		case !reName.MatchString(name) || name == "here" || name == "auto":
+			errs = append(errs, fmt.Sprintf("WORKSHOP_NODEKEY_%s: the node name must be letters, digits and _ (and not here or auto)", n))
+			continue
+		case len(key) < 24:
+			errs = append(errs, fmt.Sprintf("WORKSHOP_NODEKEY_%s is shorter than 24 characters; use openssl rand -hex 24", n))
+			continue
+		case key == c.Token || key == c.ReadToken:
+			errs = append(errs, fmt.Sprintf("WORKSHOP_NODEKEY_%s is the owner's or the read key: give each node its own", n))
+			continue
+		}
+		h := sha256.Sum256([]byte(key))
+		if other, dup := nodeSeen[h]; dup {
+			errs = append(errs, fmt.Sprintf("WORKSHOP_NODEKEY_%s is the same key as WORKSHOP_NODEKEY_%s: give each node its own", n, other))
+			continue
+		}
+		nodeSeen[h] = n
+		c.Nodes = append(c.Nodes, NodeKey{Name: name, Hash: h})
+	}
+	// CPU places: none set with nodes = the place with the most room.
+	cpuOrder := localNode
+	if len(c.Nodes) > 0 {
+		cpuOrder = ""
+	}
+	for _, n := range splitList(get("WORKSHOP_CPU_ORDER", cpuOrder)) {
 		node, err := cpuNode(n)
 		if err != nil {
 			errs = append(errs, "WORKSHOP_CPU_ORDER: "+err.Error())
@@ -225,10 +274,15 @@ func ConfigFromEnv(env []string) (Config, error) {
 		}
 		c.Callers = append(c.Callers, Caller{Name: name, Hash: h, Limits: l, Defaults: d})
 	}
-	if c.Token == "" && !c.Open {
+	for _, nk := range c.Nodes {
+		if other, dup := seen[nk.Hash]; dup {
+			errs = append(errs, fmt.Sprintf("WORKSHOP_NODEKEY_%s is the same key as WORKSHOP_KEY_%s: give each its own", strings.ToUpper(nk.Name), other))
+		}
+	}
+	if c.Token == "" && !c.Open && c.HubURL == "" {
 		errs = append(errs, "set WORKSHOP_TOKEN (openssl rand -hex 24): it is your key and the dashboard login. WORKSHOP_OPEN=1 runs with no login, for a local demo only")
 	}
-	if c.DockerHost == "" && !c.forgeOn() {
+	if c.DockerHost == "" && !c.forgeOn() && len(c.Nodes) == 0 {
 		errs = append(errs, "nothing can run jobs: set WORKSHOP_DOCKER_HOST (Workshop's own Docker) or FORGE_URL, FORGE_TOKEN and WORKSHOP_TESTS_REPO")
 	}
 	if len(errs) > 0 {

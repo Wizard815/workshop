@@ -134,6 +134,10 @@ func (w *Web) Handler() http.Handler {
 		rw.WriteHeader(http.StatusNoContent)
 	})
 	mux.Handle("/mcp", w.need("act", (&MCP{S: w.S}).serve))
+	w.nodeRoutes(mux)
+	mux.HandleFunc("GET /api/nodes", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		writeJSON(rw, map[string]any{"nodes": w.S.Nodes()})
+	}))
 	if w.GW != nil {
 		w.GW.Register(mux)
 	}
@@ -520,7 +524,7 @@ func (s *Shop) Info(c Caller) map[string]any {
 	gpus := []map[string]any{}
 	for _, p := range s.places() {
 		node, k := splitPlace(p)
-		if !s.cfg.gpuKinds()[k] {
+		if !s.gpuKinds()[k] {
 			continue
 		}
 		gpus = append(gpus, map[string]any{"name": p, "node": node, "kind": k, "local": node == localNode && s.cfg.LocalGPUs[k], "forge": s.cfg.runnerFor(node, k)})
@@ -532,7 +536,7 @@ func (s *Shop) Info(c Caller) map[string]any {
 		workers["gpu"] = map[string]any{"gpu": kind, "cpus": g.CPUs, "memory_mb": g.MemoryMB, "shm_mb": g.ShmMB, "retry": s.cfg.GPURetry}
 	}
 	out := map[string]any{
-		"app": "workshop", "caller": c.Name, "workers": workers, "local": s.dk != nil, "forge": s.cfg.forgeOn(), "tests_repo": s.cfg.TestsRepo,
+		"app": "workshop", "caller": c.Name, "nodes": s.Nodes(), "workers": workers, "local": s.dk != nil, "forge": s.cfg.forgeOn(), "tests_repo": s.cfg.TestsRepo,
 		"gpus": gpus, "budget": s.Budget(), "default_image": s.cfg.DefaultImage, "max_minutes": s.cfg.MaxMinutes,
 		"mcp_url": strings.TrimRight(s.cfg.PublicURL, "/") + "/mcp", "gateway": "run-gateway/1",
 	}

@@ -17,9 +17,12 @@ import (
 )
 
 // The GPU picker: gpu "auto" takes the first free place in order (the
-// request's gpu_order, else WORKSHOP_GPU_ORDER). A place is "kind" on this
-// machine or "node/kind" on another. Nothing free: the run goes on the CPU.
-// It never waits for a GPU and never fails for want of one.
+// request's gpu_order, else WORKSHOP_GPU_ORDER, else this machine's kinds,
+// other nodes' runner labels and connected nodes' GPUs). A place is "kind"
+// on this machine or "node/kind" on another: a connected node (node.go) or
+// a runner label. Nothing free: the run goes on the CPU. It never waits for
+// a GPU and never fails for want of one. Cards are shared by default: only
+// WORKSHOP_GPU_SLOTS > 0 caps Workshop's own runs per card.
 
 // GPUReading is one look at a GPU.
 type GPUReading struct {
@@ -33,21 +36,6 @@ type GPUReading struct {
 
 // probeFunc reads one place. Tests swap it.
 type probeFunc func(ctx context.Context, p GPUProbe) (GPUReading, error)
-
-// Nodes reaches other machines. The node system isn't built yet: today a
-// run gets to another node only through a Forgejo runner label for it
-// (WORKSHOP_FORGE_RUNNERS node/kind=label). The node system plugs in here.
-type Nodes interface {
-	// Backend says how a run gets to kind ("" = CPU) on node, or why it can't.
-	Backend(node, kind string, sp Spec) (string, error)
-}
-
-// noNodes is the stub: no node is connected.
-type noNodes struct{}
-
-func (noNodes) Backend(node, kind string, sp Spec) (string, error) {
-	return "", fmt.Errorf("node %s: not connected", node)
-}
 
 const (
 	probeTimeout  = 2 * time.Second
@@ -206,7 +194,7 @@ func (s *Shop) judge(name string, rd GPUReading, needMB int64) (bool, string) {
 	return true, name + " free (" + strings.Join(parts, ", ") + ")"
 }
 
-// liveOn counts Workshop's own live runs on a place.
+// liveOn counts Workshop's own live runs on a place's card.
 func (s *Shop) liveOn(node, kind string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -242,52 +230,105 @@ func (s *Shop) reachWhy(c Caller, sp Spec, node, kind string) string {
 	return ""
 }
 
-// gpuOrder is the order to try: the request's, else Workshop's.
+// gpuOrder is the order to try: the request's, else Workshop's. Unless
+// WORKSHOP_GPU_ORDER is set, connected nodes' GPUs come last.
 func (s *Shop) gpuOrder(sp Spec) []string {
 	if len(sp.GPUOrder) > 0 {
 		return sp.GPUOrder
 	}
-	return s.cfg.GPUOrder
+	if s.cfg.GPUOrderSet || len(s.cfg.Nodes) == 0 {
+		return s.cfg.GPUOrder
+	}
+	out := append([]string{}, s.cfg.GPUOrder...)
+	for _, v := range s.Nodes() {
+		if v.Online {
+			for _, g := range v.GPUs {
+				if p := placeName(v.Name, g); !has(out, p) {
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// nodeView is a connected-node's view, if node is one of this hub's.
+func (s *Shop) nodeView(node string) (NodeView, bool) {
+	if !s.isNode(node) {
+		return NodeView{}, false
+	}
+	for _, v := range s.Nodes() {
+		if v.Name == node {
+			return v, true
+		}
+	}
+	return NodeView{}, false
+}
+
+// readPlace says whether a place is free now. A connected node must be
+// online and not busy; then its probe (WORKSHOP_GPU_PROBE) decides, or with
+// no probe the node's word. rd is nil when nothing was read.
+func (s *Shop) readPlace(name, node string, need int64) (rd *GPUReading, free bool, why string, err error) {
+	v, isNode := s.nodeView(node)
+	switch {
+	case isNode && !v.Online:
+		return nil, false, name + ": node " + node + " isn't connected", nil
+	case isNode && v.Busy != "":
+		return nil, false, fmt.Sprintf("%s busy: node %s says %q", name, node, v.Busy), nil
+	}
+	p, ok := s.cfg.GPUProbes[name]
+	if !ok {
+		if isNode {
+			return nil, true, name + " free (node reports not busy)", nil
+		}
+		return nil, false, name + ": no probe (WORKSHOP_GPU_PROBE)", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	r, err := s.probe(ctx, p)
+	cancel()
+	if err != nil {
+		return nil, false, name + ": can't read it (" + err.Error() + ")", err
+	}
+	free, why = s.judge(name, r, need)
+	return &r, free, why, nil
+}
+
+// slotsFull says why a place takes no more of Workshop's runs, or "".
+// WORKSHOP_GPU_SLOTS 0 (the default) = no limit: cards are shared.
+func (s *Shop) slotsFull(name, node, kind string) string {
+	if s.cfg.GPUSlots <= 0 {
+		return ""
+	}
+	if live := s.liveOn(node, kind); live >= s.cfg.GPUSlots {
+		return fmt.Sprintf("%s: %d Workshop run on it (slots %d)", name, live, s.cfg.GPUSlots)
+	}
+	return ""
 }
 
 // pickGPU finds the first free place in order that c may use and this run
-// can reach. ok is false when none is free; why says what it saw.
+// can reach (only on sp.Node when it names one). ok is false when none is
+// free; why says what it saw.
 func (s *Shop) pickGPU(c Caller, sp Spec) (node, kind, why string, ok bool) {
 	need := sp.VRAMMB
 	if need <= 0 {
 		need = s.cfg.GPUNeedMB
 	}
-	slots := s.cfg.GPUSlots
-	if slots < 1 {
-		slots = 1
-	}
+	want := wantNode(sp.Node)
 	var notes []string
 	for _, name := range s.gpuOrder(sp) {
 		n, k := splitPlace(name)
-		if !c.Owner && !has(c.Limits.GPUs, k) {
+		if (!c.Owner && !has(c.Limits.GPUs, k)) || (want != "" && n != want) {
 			continue
 		}
 		if w := s.reachWhy(c, sp, n, k); w != "" {
 			notes = append(notes, name+": "+w)
 			continue
 		}
-		if live := s.liveOn(n, k); live >= slots {
-			notes = append(notes, fmt.Sprintf("%s: %d Workshop run on it (slots %d)", name, live, slots))
+		if w := s.slotsFull(name, n, k); w != "" {
+			notes = append(notes, w)
 			continue
 		}
-		p, has := s.cfg.GPUProbes[name]
-		if !has {
-			notes = append(notes, name+": no probe (WORKSHOP_GPU_PROBE)")
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-		rd, err := s.probe(ctx, p)
-		cancel()
-		if err != nil {
-			notes = append(notes, name+": can't read it ("+err.Error()+")")
-			continue
-		}
-		free, w := s.judge(name, rd, need)
+		_, free, w, _ := s.readPlace(name, n, need)
 		notes = append(notes, w)
 		if free {
 			why = "auto: " + strings.Join(notes, "; ")
@@ -344,7 +385,9 @@ func (s *Shop) checkPlaces(sp *Spec) error {
 // placeGPU settles a request's GPU before sizes: a fixed kind, node/kind,
 // "auto" (or "gpu"), or the auto GPU worker's guess. live=false checks
 // only (no probes): auto then counts as the CPU. sp.GPU comes back as a
-// kind, "none" or "" (left to the fixed GPU worker); node is where it goes.
+// kind, "none" or "" (left to the fixed GPU worker); node is where it goes:
+// localNode, a node, or "" = any place with room (pickBackendOn decides).
+// "auto" is resolved here (the picker), never in sizeFor.
 func (s *Shop) placeGPU(c Caller, sp Spec, live bool) (Spec, string, string, bool, error) {
 	if err := s.checkPlaces(&sp); err != nil {
 		return sp, "", "", false, err
@@ -352,10 +395,14 @@ func (s *Shop) placeGPU(c Caller, sp Spec, live bool) (Spec, string, string, boo
 	if sp.GPU == "gpu" {
 		sp.GPU = "auto"
 	}
+	want := wantNode(sp.Node)
 	if strings.Contains(sp.GPU, "/") {
 		node, kind, err := parsePlace(sp.GPU, s.cfg.GPUs)
 		if err != nil {
 			return sp, "", "", false, fmt.Errorf("gpu: %v", err)
+		}
+		if want != "" && want != node {
+			return sp, "", "", false, fmt.Errorf("gpu %s is on node %s, but node says %s", sp.GPU, node, sp.Node)
 		}
 		sp.GPU = kind
 		return sp, node, "", false, nil
@@ -364,36 +411,40 @@ func (s *Shop) placeGPU(c Caller, sp Spec, live bool) (Spec, string, string, boo
 	if sp.GPU == "" && s.gpuWorker(c) == "auto" {
 		need := needsGPU(sp)
 		if need == "" {
-			return sp, localNode, "", false, nil
+			return sp, want, "", false, nil
 		}
 		why = "GPU worker: " + need + "; "
 		sp.GPU = "auto"
 	}
 	if sp.GPU != "auto" {
-		return sp, localNode, "", false, nil
+		return sp, want, "", false, nil
 	}
 	if !live {
 		sp.GPU = "none"
-		return sp, localNode, "", true, nil
+		return sp, want, "", true, nil
 	}
 	node, kind, w, ok := s.pickGPU(c, sp)
 	if !ok {
 		sp.GPU = "none"
-		return sp, localNode, why + w, true, nil
+		return sp, want, why + w, true, nil
 	}
 	sp.GPU = kind
 	return sp, node, why + w, true, nil
 }
 
-// pickCPU is the first CPU place in order this run can reach. When none
-// can, it gives the first, and the backend check says why.
+// pickCPU is the request's node, else the first CPU place in order this
+// run can reach. When none can, it gives the first, and the backend check
+// says why. No order: "" (the place with the most room).
 func (s *Shop) pickCPU(c Caller, sp Spec) (string, string) {
+	if want := wantNode(sp.Node); want != "" {
+		return want, ""
+	}
 	order := sp.CPUOrder
 	if len(order) == 0 {
 		order = s.cfg.CPUOrder
 	}
 	if len(order) == 0 {
-		order = []string{localNode}
+		return "", ""
 	}
 	var notes []string
 	for _, n := range order {
@@ -428,6 +479,9 @@ func (s *Shop) placeRun(c Caller, sp Spec, live bool) (Spec, string, string, boo
 			why = w
 		}
 	}
+	if sp.Models && node == "" {
+		node = localNode // the models folder is only here
+	}
 	return sp, node, why, picked, nil
 }
 
@@ -437,7 +491,7 @@ func (s *Shop) precheck(c Caller, sp Spec) error {
 	if err != nil {
 		return err
 	}
-	if err := sp.check(c, s.cfg.gpuKinds(), s.cfg.MaxMinutes); err != nil {
+	if err := sp.check(c, s.gpuKinds(), s.cfg.MaxMinutes); err != nil {
 		return err
 	}
 	_, err = s.pickBackendOn(sp, c, node)
@@ -449,7 +503,7 @@ type GPUPlace struct {
 	Place   string      `json:"place"` // kind, or node/kind
 	Node    string      `json:"node"`
 	Kind    string      `json:"kind"`
-	Where   string      `json:"where"`           // local, forge:<label>, or "" (can't be reached)
+	Where   string      `json:"where"`           // local, node:<name>, forge:<label>, or "" (can't be reached)
 	Reach   string      `json:"reach,omitempty"` // why it can't be reached
 	Probe   string      `json:"probe,omitempty"`
 	Reading *GPUReading `json:"reading,omitempty"`
@@ -470,7 +524,7 @@ func (s *Shop) places() []string {
 			out = append(out, p)
 		}
 	}
-	for _, p := range s.cfg.GPUOrder {
+	for _, p := range s.gpuOrder(Spec{}) {
 		add(p)
 	}
 	var rest []string
@@ -485,6 +539,11 @@ func (s *Shop) places() []string {
 	for k := range s.cfg.GPUProbes {
 		rest = append(rest, k)
 	}
+	for _, v := range s.Nodes() {
+		for _, g := range v.GPUs {
+			rest = append(rest, placeName(v.Name, g))
+		}
+	}
 	sort.Strings(rest)
 	for _, p := range rest {
 		add(p)
@@ -496,10 +555,6 @@ func (s *Shop) places() []string {
 func (s *Shop) GPUs(c Caller) map[string]any {
 	ps := s.places()
 	out := make([]GPUPlace, len(ps))
-	slots := s.cfg.GPUSlots
-	if slots < 1 {
-		slots = 1
-	}
 	var wg sync.WaitGroup
 	for i, name := range ps {
 		node, kind := splitPlace(name)
@@ -512,37 +567,28 @@ func (s *Shop) GPUs(c Caller) map[string]any {
 		} else {
 			g.Where = b
 		}
-		p, ok := s.cfg.GPUProbes[name]
-		if !ok {
-			g.Why = name + ": no probe (WORKSHOP_GPU_PROBE)"
-			out[i] = g
-			continue
+		if p, ok := s.cfg.GPUProbes[name]; ok {
+			g.Probe = p.String()
 		}
-		g.Probe = p.String()
 		wg.Add(1)
-		go func(i int, g GPUPlace, p GPUProbe) {
+		go func(i int, g GPUPlace) {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
-			rd, err := s.probe(ctx, p)
-			cancel()
-			switch {
-			case err != nil:
-				g.Error, g.Why = err.Error(), g.Place+": can't read it"
-			default:
-				g.Reading = &rd
-				g.Free, g.Why = s.judge(g.Place, rd, s.cfg.GPUNeedMB)
-				if g.Free && g.Runs >= slots {
-					g.Free, g.Why = false, fmt.Sprintf("%s: %d Workshop run on it (slots %d)", g.Place, g.Runs, slots)
-				}
+			rd, free, why, err := s.readPlace(g.Place, g.Node, s.cfg.GPUNeedMB)
+			g.Reading, g.Free, g.Why = rd, free, why
+			if err != nil {
+				g.Error = err.Error()
+			}
+			if w := s.slotsFull(g.Place, g.Node, g.Kind); g.Free && w != "" {
+				g.Free, g.Why = false, w
 			}
 			out[i] = g
-		}(i, g, p)
+		}(i, g)
 	}
 	wg.Wait()
 	return map[string]any{
-		"gpus": out, "order": s.cfg.GPUOrder, "cpu_order": s.cfg.CPUOrder, "default_gpu": s.cfg.DefaultGPU,
+		"gpus": out, "order": s.gpuOrder(Spec{}), "cpu_order": s.cfg.CPUOrder, "default_gpu": s.cfg.DefaultGPU,
 		"free_util": s.cfg.GPUFreeUtil, "need_mb": s.cfg.GPUNeedMB, "status_max_mib": s.cfg.GPUStatusMaxMiB,
-		"max_temp_c": s.cfg.GPUMaxTemp, "slots": slots,
+		"max_temp_c": s.cfg.GPUMaxTemp, "slots": s.cfg.GPUSlots,
 	}
 }
 

@@ -81,6 +81,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
         <label>GPU<select id="f_gpu"><option value="">Workshop picks</option><option value="auto">auto (first free)</option><option value="none">none</option></select></label>
         <label>Minutes<input id="f_min" type="number" min="1" placeholder="15"></label>
         <label>Backend<select id="f_backend"><option>auto</option><option>local</option><option>forge</option></select></label>
+        <label id="f_nodeL" class="hidden">PC<select id="f_node"><option value="">most room</option><option value="here">here</option></select></label>
       </div>
       <div class="grid" style="margin-top:12px">
         <label style="grid-column:span 2">Packages (space-separated)<input id="f_pkgs" placeholder="curl jq"></label>
@@ -109,6 +110,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
           <div class="muted" style="font-size:13px" id="budgetText">Workshop's Docker</div>
           <div class="meter" aria-hidden="true"><i id="budgetBar" style="width:0"></i></div>
           <div class="muted" style="font-size:13px;margin-top:4px" id="gpuText"></div>
+          <div class="muted" style="font-size:13px;margin-top:6px" id="nodesText"></div>
         </div>
         <label>Caller<select id="filterCaller"><option value="">everyone</option></select></label>
         <label>State<select id="filterState"><option value="">any</option><option value="active">going</option><option>held</option><option>passed</option><option>failed</option></select></label>
@@ -200,6 +202,7 @@ async function boot() {
   $('newBtn').classList.toggle('hidden', me.read_only);
   info = await api('/api/info');
   for (const g of info.gpus || []) $('f_gpu').insertAdjacentHTML('beforeend', `<option>${esc(g.name)}</option>`);
+  if ((info.nodes || []).length) { $('f_nodeL').classList.remove('hidden'); $('f_backend').insertAdjacentHTML('beforeend', '<option>node</option>'); for (const n of info.nodes) $('f_node').insertAdjacentHTML('beforeend', `<option>${esc(n.name)}</option>`); }
   api('/api/tests').then(t => { for (const x of t.tests || []) $('f_test').insertAdjacentHTML('beforeend', `<option value="${esc(x.name)}">${esc(x.name)}${x.title ? ' (' + esc(x.title) + ')' : ''}</option>`); }).catch(() => {});
   route();
 }
@@ -220,6 +223,7 @@ async function list() {
     const d = await api('/api/runs?limit=300');
     const b = d.budget;
     $('budgetText').textContent = `Workshop's Docker: ${b.cpus} of ${b.total_cpus} CPUs, ${b.memory_mb} of ${b.total_memory_mb} MB in use` + (b.queued ? `, ${b.queued} waiting` : '');
+    api('/api/nodes').then(n => { $('nodesText').textContent = (n.nodes || []).map(x => `${x.name}: ${x.online ? `${x.used_cpus} of ${x.cpus} CPUs, ${x.runs} runs${x.gpus && x.gpus.length ? ', GPU ' + x.gpus.join(' ') : ''}${x.busy ? ' (busy)' : ''}` : 'not connected'}`).join(' · '); }).catch(() => {});
     $('budgetBar').style.width = Math.min(100, 100 * b.cpus / Math.max(1, b.total_cpus)) + '%';
     const callers = [...new Set(d.runs.map(r => r.caller))].sort();
     const fc = $('filterCaller'), keep = fc.value;
@@ -339,7 +343,7 @@ $('newForm').onsubmit = async e => {
   e.preventDefault(); $('newErr').textContent = '';
   const n = id => { const v = $(id).value; return v === '' ? undefined : Number(v); };
   const body = { test: $('f_test').value || undefined, image: $('f_image').value || undefined, cpus: n('f_cpus'), memory_mb: n('f_mem'), shm_mb: n('f_shm'), gpu: $('f_gpu').value || undefined,
-    minutes: n('f_min'), backend: $('f_backend').value, packages: $('f_pkgs').value.split(/\s+/).filter(Boolean), repo: $('f_repo').value || undefined,
+    minutes: n('f_min'), backend: $('f_backend').value, node: $('f_node').value || undefined, packages: $('f_pkgs').value.split(/\s+/).filter(Boolean), repo: $('f_repo').value || undefined,
     setup: $('f_setup').value || undefined, command: $('f_cmd').value || undefined, network: $('f_net').checked, keep: $('f_keep').checked };
   const rep = $('f_repeat').value;
   if (rep) {

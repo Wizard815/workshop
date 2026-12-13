@@ -42,8 +42,10 @@ type Spec struct {
 	Minutes  int               `json:"minutes,omitempty" yaml:"minutes"`
 	Network  *bool             `json:"network,omitempty" yaml:"network"`
 	Backend  string            `json:"backend,omitempty" yaml:"backend"`
-	Keep     bool              `json:"keep,omitempty" yaml:"keep"`
-	Hours    float64           `json:"hours,omitempty" yaml:"hours"`
+	// Node picks the PC: "" or "auto" (most room), "here" (this Workshop), or a node's name.
+	Node  string  `json:"node,omitempty" yaml:"node"`
+	Keep  bool    `json:"keep,omitempty" yaml:"keep"`
+	Hours float64 `json:"hours,omitempty" yaml:"hours"`
 	// Ports a workspace serves (an app's own API, a browser view): the
 	// caller reaches them through Workshop at /api/runs/{id}/port/{port}/,
 	// with its own key. Workspaces only, and only with ports=on in its limits.
@@ -168,6 +170,7 @@ type Limits struct {
 	Images     []string `json:"images"`     // globs, e.g. debian:*, python:3.*
 	Network    bool     `json:"network"`
 	Backends   []string `json:"backends"` // local, forge
+	Nodes      []string `json:"nodes"`    // places it may run: here, node names, * = all
 	Ports      bool     `json:"ports"`    // workspaces may serve ports through Workshop
 }
 
@@ -205,6 +208,7 @@ var (
 	reRepo  = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	reRef   = regexp.MustCompile(`^[A-Za-z0-9_./-]{1,200}$`)
 	reName  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	reRunID = regexp.MustCompile(`^[0-9]{4}-[0-9]{6}-[0-9a-f]{6}$`)
 )
 
 // cleanRel checks a path inside the work folder: relative, no "..".

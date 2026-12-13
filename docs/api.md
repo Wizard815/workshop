@@ -12,7 +12,7 @@ Same fields everywhere (`POST /api/runs`, MCP `run_job`, gateway `job`'s `spec`)
  "shm_mb": 1024, "gpu": "", "gpu_order": [], "vram_mb": 0, "cpu_order": [], "packages": ["curl"], "setup": "pip install -r req.txt",
  "command": "make test", "env": {"MODE": "fast"}, "repo": "wizard/app", "ref": "main", "dir": "",
  "files": {"in.txt": "text"}, "files_b64": {"pic.heic": "…"}, "minutes": 15, "network": false (the default; true turns it on),
- "backend": "auto", "keep": false, "hours": 8, "session": "", "wait": 120,
+ "backend": "auto", "node": "", "keep": false, "hours": 8, "session": "", "wait": 120,
  "hold": false, "start_at": 0}
 ```
 
@@ -23,7 +23,7 @@ now. Both at once: it waits for the release. A held run counts toward the
 caller's `runs` limit, and can be cancelled. The gateway's `job` refuses
 both (it runs jobs now).
 
-`"models": true` (owner only, local backend only) mounts `WORKSHOP_MODELS` read-only at `/models`. A GPU kind that shares a card with another (`mi50x2` holds `mi50`'s card) fills that kind's `auto` slot while it runs.
+`"models": true` (owner only, Workshop's own Docker only, never a node) mounts `WORKSHOP_MODELS` read-only at `/models`. A GPU kind that shares a card with another (`mi50x2` holds `mi50`'s card) counts toward that kind's `WORKSHOP_GPU_SLOTS` while it runs (no cap by default).
 
 **Network is off unless the request says `network: true`** (and the caller's
 limits allow it). A run with no network has only loopback inside. Packages
@@ -53,7 +53,9 @@ once more on the GPU worker if a CPU job fails with a GPU error (see
 `"gpu": "auto"` takes the first free GPU in `gpu_order` (else
 `WORKSHOP_GPU_ORDER`) that has `vram_mb` free (else `WORKSHOP_GPU_NEED_MB`),
 or the CPU when none is free. `"gpu": "codebox/mi50"` names a GPU on another
-node. `cpu_order` (or `cpu_node`) says which nodes a CPU run may go to.
+node (the same as `"node": "codebox", "gpu": "mi50"`); `auto` with a `node`
+tries only that node's places. `cpu_order` (or `cpu_node`) says which nodes a
+CPU run may go to; `node` wins over it ([nodes.md](nodes.md)).
 Unknown kinds or nodes are refused. The run says what was chosen:
 `run.spec.gpu` (the kind, empty for the CPU), `run.node` (`local` or a node
 name) and `run.gpu_reason` (why). Listings and the history carry `gpu`,
@@ -75,12 +77,13 @@ name) and `run.gpu_reason` (why). Listings and the history carry `gpu`,
 | `POST /api/runs/{id}/exec` | `{"command", "timeout_seconds"}` → `{exit_code, output}` (workspaces) |
 | `PUT /api/runs/{id}/files?path=` / `GET …` | write or read a file under `/work` (workspaces, 64 MB a file) |
 | `/api/runs/{id}/port/{port}/<path>` | any method, websockets too: one of the workspace's `ports` (the caller that started it and the owner; not the read key). 409 if the workspace isn't up or didn't ask for that port, 502 if nothing answers there yet |
+| `GET /api/nodes` | other PCs that run jobs ([nodes.md](nodes.md)): connected, CPUs used, runs, GPUs. A request's `node` picks one: `auto`, `here` or a name |
 | `GET /api/schedules` / `POST /api/schedules` | repeating jobs: a request plus `"at": "03:00"` (Workshop's time zone, `TZ`), with `"days": "mon,fri"` for some days only, or `"every": "6h"` (5m or more). Checked like a job when made; each run is checked again against the caller's limits when it starts; a turn is skipped while the last run still goes. `schedules=N` in a caller's limits (default 2) |
 | `POST /api/schedules/{id}/pause`, `/resume`, `/run`, `DELETE /api/schedules/{id}` | pause, resume (next time from now), run now (next time stays), delete (its runs stay in the history) |
 | `GET /api/history?q=&log=&state=&kind=&gpu=&caller=&since=&until=&limit=&before=` | the history database: every run ever, newest first, kept after its folder is cleaned up. `log` searches the kept end of logs (not for the read key). Page with `before=<next_before>` |
 | `GET /api/history/{id}` | one run from the history, with the end of its log (not for the read key) |
 | `GET /api/stats?since=&caller=` | per caller: runs, states, GPU runs, GPU retries, CPU-minutes, average time |
-| `GET /api/gpus` | each GPU place: `place`, `node`, `kind`, `where` (`local`, `forge:<label>`, or empty with `reach` saying why), `probe`, `reading` (`util`, `vram_used_mib`, `vram_total_mib`, `temp_c`, `age_s`, `busy`), `error`, `free`, `why`, `workshop_runs`, `yours`; plus `order`, `cpu_order` and the free rules. Reads the GPUs now (up to 2 s). The read key may call it |
+| `GET /api/gpus` | each GPU place: `place`, `node`, `kind`, `where` (`local`, `node:<name>`, `forge:<label>`, or empty with `reach` saying why), `probe`, `reading` (`util`, `vram_used_mib`, `vram_total_mib`, `temp_c`, `age_s`, `busy`), `error`, `free`, `why`, `workshop_runs`, `yours`; plus `order`, `cpu_order` and the free rules. Reads the GPUs now (up to 2 s). The read key may call it |
 | `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered (the owner also gets every caller's limits and default sizes), your limits |
 
 A local run has `cores_now` and `memory_mb_now` (read every 3 s while it

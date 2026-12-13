@@ -25,6 +25,12 @@ type Config struct {
 	ReadToken string // read-only (Overseer)
 	Open      bool   // no login: local demo only
 	Callers   []Caller
+	Nodes     []NodeKey // other PCs that may join as nodes (WORKSHOP_NODEKEY_<NAME>)
+
+	// Node mode (workshop-node on another PC): the hub to dial and this node's key.
+	HubURL   string
+	NodeName string
+	NodeKey  string
 
 	DockerHost string // Workshop's own Docker; "" = no local backend
 	// Models is a folder in Workshop's container that owner runs may get
@@ -41,14 +47,15 @@ type Config struct {
 	// The GPU picker (gpu "auto"): places in order, how each is read, and
 	// what counts as free. A place is "kind" (this machine) or "node/kind".
 	GPUOrder        []string            // WORKSHOP_GPU_ORDER
-	CPUOrder        []string            // WORKSHOP_CPU_ORDER: nodes, "local" = this machine
+	GPUOrderSet     bool                // WORKSHOP_GPU_ORDER was given: connected nodes' GPUs aren't added
+	CPUOrder        []string            // WORKSHOP_CPU_ORDER: nodes, "local" = this machine; none = most room
 	GPUProbes       map[string]GPUProbe // WORKSHOP_GPU_PROBE, by place
 	GPUStatusURL    string              // the JSON status service for status:<id> probes
 	GPUFreeUtil     float64             // free = util at or below this (percent)
 	GPUNeedMB       int64               // VRAM a run needs free when it doesn't say (vram_mb)
 	GPUStatusMaxMiB int64               // status probes have no totals: free = this much in use or less
 	GPUMaxTemp      float64             // free = cooler than this (C); 0 = no check
-	GPUSlots        int                 // Workshop's own live runs per place
+	GPUSlots        int                 // Workshop's own live runs per card; 0 = no limit (cards are shared)
 
 	ForgeURL     string
 	ForgeToken   string
@@ -84,7 +91,7 @@ type Config struct {
 // 15 minutes, no workspaces, any image, network allowed when a request asks
 // for it (runs have none by default), both backends, no ports.
 func ParseLimits(s string) (Limits, error) {
-	l := Limits{CPUs: 1, MemoryMB: 1024, Schedules: 2, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}}
+	l := Limits{CPUs: 1, MemoryMB: 1024, Schedules: 2, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}, Nodes: []string{"*"}}
 	for _, part := range strings.Split(s, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -130,6 +137,8 @@ func ParseLimits(s string) (Limits, error) {
 			l.Network = v == "on" || v == "1" || v == "true" || v == "yes"
 		case "backends":
 			l.Backends = list()
+		case "nodes":
+			l.Nodes = list()
 		case "ports":
 			l.Ports = v == "on" || v == "1" || v == "true" || v == "yes"
 		default:
@@ -143,6 +152,12 @@ func ParseLimits(s string) (Limits, error) {
 		l.Hours = 8
 	}
 	return l, nil
+}
+
+// NodeKey is a node the hub accepts, by the hash of its key.
+type NodeKey struct {
+	Name string
+	Hash [32]byte
 }
 
 // ParseDefaults reads "cpus=2,memory_mb=4096,gpu=p4,minutes=10,image=python:3.12".
@@ -329,13 +344,14 @@ func placeName(node, kind string) string {
 	return node + "/" + kind
 }
 
-// parsePlace reads a GPU place and checks the kind is in WORKSHOP_GPUS.
+// parsePlace reads a GPU place and checks the kind: in WORKSHOP_GPUS on
+// this machine; on another node any name (a connected node says its kinds).
 func parsePlace(s string, gpus map[string]GPU) (string, string, error) {
 	node, kind := splitPlace(strings.TrimSpace(s))
 	if !reName.MatchString(node) {
 		return "", "", fmt.Errorf("%q: a node name is lower-case letters, digits, - and _", s)
 	}
-	if _, ok := gpus[kind]; !ok {
+	if _, ok := gpus[kind]; !ok && (node == localNode || !reName.MatchString(kind)) {
 		return "", "", fmt.Errorf("%q: %s is not a GPU kind in WORKSHOP_GPUS (%s)", s, kind, known(kindSet(gpus)))
 	}
 	return node, kind, nil
@@ -373,9 +389,13 @@ func (c Config) runnerFor(node, kind string) string {
 	return c.ForgeRunners[placeName(node, kind)]
 }
 
-// nodes is every node the settings name, this machine first.
+// nodes is every node the settings name: this machine, hub nodes
+// (WORKSHOP_NODEKEY_<NAME>) and nodes in runner labels, probes and orders.
 func (c Config) nodes() map[string]bool {
 	m := map[string]bool{localNode: true}
+	for _, n := range c.Nodes {
+		m[n.Name] = true
+	}
 	add := func(place string) {
 		if n, _ := splitPlace(place); n != "" {
 			m[n] = true
@@ -407,7 +427,8 @@ func ParseMap(s string) map[string]string {
 	return out
 }
 
-// gpuKinds is every GPU kind known on either backend, on any node.
+// gpuKinds is every GPU kind known on either backend, on any node, from the
+// settings alone. Shop.gpuKinds adds connected nodes' kinds: use that one.
 func (c Config) gpuKinds() map[string]bool {
 	m := map[string]bool{}
 	for k := range c.GPUs {
