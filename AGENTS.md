@@ -10,6 +10,7 @@ Docker or on Forgejo runners. Go 1.24, one module, no build step for the page
 |---|---|
 | `cmd/workshop` | startup and shutdown |
 | `internal/shop` | runs, limits per caller, both backends, `/api`, `/mcp`, the gateway backend, the page |
+| `internal/shop/node.go`, `nodeagent.go` | nodes: the hub's side (`/node/*`, placement) and a node's side (dials the hub, runs on its own Docker) |
 | `internal/shop/script.go` | the run script inside every container, and the Forgejo job script |
 | `internal/docker` | minimal Docker Engine API client (from B.M.O, plus pull, logs, exec, archive out, pause) |
 | `internal/forge` | the Forgejo API calls Workshop uses |

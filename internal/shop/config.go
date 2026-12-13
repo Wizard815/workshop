@@ -24,6 +24,12 @@ type Config struct {
 	ReadToken string // read-only (Overseer)
 	Open      bool   // no login: local demo only
 	Callers   []Caller
+	Nodes     []NodeKey // other PCs that may join as nodes (WORKSHOP_NODEKEY_<NAME>)
+
+	// Node mode (workshop-node on another PC): the hub to dial and this node's key.
+	HubURL   string
+	NodeName string
+	NodeKey  string
 
 	DockerHost    string // Workshop's own Docker; "" = no local backend
 	TotalCPUs     float64
@@ -66,7 +72,7 @@ type Config struct {
 // 15 minutes, no workspaces, any image, network allowed when a request asks
 // for it (runs have none by default), both backends, no ports.
 func ParseLimits(s string) (Limits, error) {
-	l := Limits{CPUs: 1, MemoryMB: 1024, Schedules: 2, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}}
+	l := Limits{CPUs: 1, MemoryMB: 1024, Schedules: 2, Runs: 1, PerHour: 0, Minutes: 15, Hours: 0, Images: []string{"*"}, Network: true, Backends: []string{"local", "forge"}, Nodes: []string{"*"}}
 	for _, part := range strings.Split(s, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
@@ -112,6 +118,8 @@ func ParseLimits(s string) (Limits, error) {
 			l.Network = v == "on" || v == "1" || v == "true" || v == "yes"
 		case "backends":
 			l.Backends = list()
+		case "nodes":
+			l.Nodes = list()
 		case "ports":
 			l.Ports = v == "on" || v == "1" || v == "true" || v == "yes"
 		default:
@@ -125,6 +133,12 @@ func ParseLimits(s string) (Limits, error) {
 		l.Hours = 8
 	}
 	return l, nil
+}
+
+// NodeKey is a node the hub accepts, by the hash of its key.
+type NodeKey struct {
+	Name string
+	Hash [32]byte
 }
 
 // ParseDefaults reads "cpus=2,memory_mb=4096,gpu=p4,minutes=10,image=python:3.12".

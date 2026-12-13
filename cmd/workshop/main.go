@@ -49,6 +49,10 @@ func main() {
 		}
 		cancel()
 	}
+	if cfg.HubURL != "" {
+		runNode(cfg, dk)
+		return
+	}
 	var fj *forge.Client
 	if cfg.ForgeURL != "" {
 		fj = &forge.Client{URL: cfg.ForgeURL, Token: cfg.ForgeToken}
@@ -83,4 +87,28 @@ func main() {
 	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer scancel()
 	_ = srv.Shutdown(sctx)
+}
+
+// runNode is node mode (workshop-node): no web server, nothing listens. It
+// dials the hub, runs what it is handed on this PC's own Docker and sends
+// the results back.
+func runNode(cfg shop.Config, dk *docker.Client) {
+	cfg.Callers, cfg.ForgeURL, cfg.ForgeToken, cfg.TestsRepo = nil, "", "", ""
+	cfg.DefaultGPU, cfg.GPURetry = "", false // the hub decides GPUs and retries
+	s, err := shop.New(cfg, dk, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	rctx, rcancel := context.WithTimeout(context.Background(), time.Minute)
+	s.Recover(rctx)
+	rcancel()
+	ctx, stop := context.WithCancel(context.Background())
+	go s.Loop(ctx)
+	log.Printf("Workshop node %s: dialing %s (%g CPUs, %d MB, Docker %v)", cfg.NodeName, cfg.HubURL, cfg.TotalCPUs, cfg.TotalMemoryMB, dk != nil)
+	go (&shop.NodeAgent{S: s}).Run(ctx)
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	<-sig
+	log.Print("node stopping: jobs here end; workspaces carry on and report again next start")
+	stop()
 }

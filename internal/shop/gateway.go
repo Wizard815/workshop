@@ -178,7 +178,7 @@ func (b *GatewayBackend) Check(ctx context.Context, gc gateway.Caller, req gatew
 		sp = sp.merge(p)
 	}
 	sp = b.S.defaultsFor(c, sp)
-	if err := sp.check(c, b.S.cfg.gpuKinds(), b.S.cfg.MaxMinutes); err != nil {
+	if err := sp.check(c, b.S.gpuKinds(), b.S.cfg.MaxMinutes); err != nil {
 		return gateway.NotAllowed("%s", err.Error())
 	}
 	if _, err := b.S.pickBackend(sp, c); err != nil {

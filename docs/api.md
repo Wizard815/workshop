@@ -64,6 +64,7 @@ once more on the GPU worker if a CPU job fails with a GPU error (see
 | `POST /api/runs/{id}/exec` | `{"command", "timeout_seconds"}` → `{exit_code, output}` (workspaces) |
 | `PUT /api/runs/{id}/files?path=` / `GET …` | write or read a file under `/work` (workspaces, 64 MB a file) |
 | `/api/runs/{id}/port/{port}/<path>` | any method, websockets too: one of the workspace's `ports` (the caller that started it and the owner; not the read key). 409 if the workspace isn't up or didn't ask for that port, 502 if nothing answers there yet |
+| `GET /api/nodes` | other PCs that run jobs ([nodes.md](nodes.md)): connected, CPUs used, runs, GPUs. A request's `node` picks one: `auto`, `here` or a name |
 | `GET /api/schedules` / `POST /api/schedules` | repeating jobs: a request plus `"at": "03:00"` (Workshop's time zone, `TZ`), with `"days": "mon,fri"` for some days only, or `"every": "6h"` (5m or more). Checked like a job when made; each run is checked again against the caller's limits when it starts; a turn is skipped while the last run still goes. `schedules=N` in a caller's limits (default 2) |
 | `POST /api/schedules/{id}/pause`, `/resume`, `/run`, `DELETE /api/schedules/{id}` | pause, resume (next time from now), run now (next time stays), delete (its runs stay in the history) |
 | `GET /api/history?q=&log=&state=&kind=&gpu=&caller=&since=&until=&limit=&before=` | the history database: every run ever, newest first, kept after its folder is cleaned up. `log` searches the kept end of logs (not for the read key). Page with `before=<next_before>` |

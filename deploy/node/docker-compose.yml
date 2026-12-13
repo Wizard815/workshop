@@ -1,0 +1,31 @@
+# workshop-node: another PC (a hive child, e.g. codebox) runs Workshop jobs
+# and workspaces for the main Workshop. Same image, node mode: it dials the
+# hub, nothing listens here. Runs never see this PC's own Docker.
+#   cp .env.example .env   (WORKSHOP_HUB_URL, WORKSHOP_NODE_NAME, WORKSHOP_NODE_KEY)
+#   docker compose up -d --build
+services:
+  workshop-node:
+    build: ../..
+    image: workshop:latest
+    container_name: workshop-node
+    restart: unless-stopped
+    privileged: true # rootless dockerd still needs it to set up its user namespace
+    devices:
+      - /dev/net/tun
+      # A GPU for runs here (also WORKSHOP_GPUS and WORKSHOP_LOCAL_GPUS).
+      # An MI50 belongs to Argos (docs/gpu.md); a T400 or P4 is fine.
+      # - /dev/dri
+    env_file: .env
+    cpus: ${WORKSHOP_TOTAL_CPUS:-4}
+    mem_limit: ${WORKSHOP_DOCKER_MEMORY:-10g}
+    cpu_shares: 256
+    blkio_config:
+      weight: 100
+    oom_score_adj: 500
+    volumes:
+      - node-data:/data
+      - node-docker:/home/rootless/.local/share/docker
+
+volumes:
+  node-data:
+  node-docker:
