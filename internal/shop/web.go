@@ -420,6 +420,7 @@ func listed(r Run) map[string]any {
 		"image": r.Spec.Image, "gpu": r.Spec.GPU, "cpus": r.Spec.CPUs, "memory_mb": r.Spec.MemoryMB, "created": r.Created, "started": r.Started,
 		"finished": r.Finished, "exit_code": r.ExitCode, "peak_cores": r.PeakCores, "peak_memory_mb": r.PeakMemoryMB, "runner": r.Runner,
 		"summary": Summary(r), "link": "/runs/" + r.ID, "out_bytes": r.OutBytes, "note": r.Note, "error": r.Error,
+		"hold": r.Hold, "start_at": r.StartAt,
 	}
 }
 
