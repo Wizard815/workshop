@@ -169,7 +169,7 @@ type Shop struct {
 	portRP   *httputil.ReverseProxy
 	portDial func(ctx context.Context, r Run, port int) (net.Conn, error)
 
-	ak      *apiKey      // the dashboard's API key (apikey.go)
+	ak      *apiKeys     // the dashboard's API keys (apikey.go)
 	nodes   *nodeHub     // other PCs in node mode
 	db      *store.Store // run history (history.db)
 	closeDB sync.Once
@@ -211,7 +211,7 @@ func New(cfg Config, dk *docker.Client, fj *forge.Client) (*Shop, error) {
 	}
 	s := &Shop{cfg: cfg, dk: dk, fj: fj, db: db, nodes: &nodeHub{m: map[string]*nodeState{}}, runs: map[string]*Run{}, stop: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), now: time.Now, quit: make(chan struct{})}
 	s.probe = s.readProbe
-	s.loadAPIKey()
+	s.loadAPIKeys()
 	dirs, _ := os.ReadDir(filepath.Join(cfg.DataDir, "runs"))
 	for _, d := range dirs {
 		b, err := os.ReadFile(filepath.Join(cfg.DataDir, "runs", d.Name(), "run.json"))

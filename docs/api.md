@@ -84,9 +84,10 @@ name) and `run.gpu_reason` (why). Listings and the history carry `gpu`,
 | `GET /api/history/{id}` | one run from the history, with the end of its log (not for the read key) |
 | `GET /api/stats?since=&caller=` | per caller: runs, states, GPU runs, GPU retries, CPU-minutes, average time |
 | `GET /api/gpus` | each GPU place: `place`, `node`, `kind`, `where` (`local`, `node:<name>`, `forge:<label>`, or empty with `reach` saying why), `probe`, `reading` (`util`, `vram_used_mib`, `vram_total_mib`, `temp_c`, `age_s`, `busy`), `error`, `free`, `why`, `workshop_runs`, `yours`; plus `order`, `cpu_order` and the free rules. Reads the GPUs now (up to 2 s). The read key may call it |
-| `GET /api/key` | owner only: the API key card: `made`, `off`, `limits`, `parsed`, `created`, `rotated`, `last_used`, `runs_now`, `settings_callers`. Never the key |
-| `POST /api/key` | owner only: make the API key, or a new one (the old one stops now everywhere) → `{key}`, shown this once |
-| `PATCH /api/key` | owner only: `{"limits"}` (new runs get them) or `{"off": true\|false}` |
+| `GET /api/keys` | owner only: the API keys card: `keys` (`id`, `label`, `created`, `last_used`), the shared `limits`, `parsed`, `off`, `runs_now`, `settings_callers`. Never a key |
+| `POST /api/keys` | owner only: `{"label"}` → `{key, made}`; the key is shown this once |
+| `DELETE /api/keys/{id}` | owner only: remove one key; it stops now, the others keep working |
+| `PATCH /api/keys` | owner only: `{"limits"}` (shared by every key; new runs get them) or `{"off": true\|false}` (all keys) |
 | `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered (the owner also gets every caller's limits and default sizes), your limits |
 
 A local run has `cores_now` and `memory_mb_now` (read every 3 s while it

@@ -133,25 +133,31 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
       <p id="schedStatus" class="muted" role="status" aria-live="polite"></p>
     </div>
     <div class="card hidden" id="keyCard">
-      <h2 style="margin-top:0" id="kh">API key</h2>
-      <p class="muted" style="margin-top:0">One key for every agent and app: Studio-cli, Hermes, scripts. It works at once on <span class="mono">/api</span>, <span class="mono">/mcp</span> and <span class="mono">/v1</span>, with no restart. Runs made with it show as <span class="mono">api</span>.</p>
-      <div id="keyState"></div>
-      <label style="margin-top:8px">Limits for runs made with the key (cpus, memory_mb, runs, workspaces, hours, minutes, network, ports, images, gpus …)<input id="k_limits" class="mono" autocomplete="off"></label>
-      <p id="k_parsed" class="muted" style="font-size:12px;margin:4px 0"></p>
-      <div class="row" style="margin-top:8px">
-        <button type="button" class="primary" id="k_make">Make the key</button>
-        <button type="button" id="k_save">Save limits</button>
-        <button type="button" id="k_off">Turn off</button>
-      </div>
-      <p id="keyStatus" class="muted" role="status" aria-live="polite"></p>
+      <h2 style="margin-top:0" id="kh">API keys</h2>
+      <p class="muted" style="margin-top:0">Keys for agents and apps: Studio-cli, Hermes, scripts. Make one per machine or app, so you can remove one without touching the rest. They all work at once on <span class="mono">/api</span>, <span class="mono">/mcp</span> and <span class="mono">/v1</span>, with no restart, and share the limits below. Runs made with them show as <span class="mono">api</span>.</p>
+      <table aria-labelledby="kh">
+        <thead><tr><th>Label</th><th>Made</th><th>Last used</th><th></th></tr></thead>
+        <tbody id="keys"></tbody>
+      </table>
+      <form id="keyForm" class="row" style="margin-top:8px">
+        <label style="flex:1;min-width:220px">Label for a new key<input id="k_label" required maxlength="80" placeholder="studio-cli on PonderingOrb" autocomplete="off"></label>
+        <button type="submit" class="primary">Make a key</button>
+      </form>
       <div id="keyBox" class="hidden card" style="margin-top:12px;border-color:var(--accent)" role="status" aria-live="polite">
-        <strong>Your API key</strong>
-        <p class="muted" style="margin:4px 0">Shown this once: Workshop keeps only its hash. Copy it now. If you lose it, make a new one.</p>
+        <strong id="keyTitle">New key</strong>
+        <p class="muted" style="margin:4px 0">Shown this once: Workshop keeps only its hash. Copy it now. If you lose it, remove it and make another.</p>
         <div class="row"><code id="keyText" class="mono" style="word-break:break-all;flex:1"></code><button type="button" id="keyCopy">Copy key</button></div>
         <p class="muted" style="margin:8px 0 4px">Where it goes:</p>
         <pre class="log" id="keyHow" style="max-height:none"></pre>
         <button type="button" id="keyDone">Done, hide it</button>
       </div>
+      <label style="margin-top:12px">Limits for runs made with these keys (cpus, memory_mb, runs, workspaces, hours, minutes, network, ports, images, gpus …)<input id="k_limits" class="mono" autocomplete="off"></label>
+      <p id="k_parsed" class="muted" style="font-size:12px;margin:4px 0"></p>
+      <div class="row" style="margin-top:8px">
+        <button type="button" id="k_save">Save limits</button>
+        <button type="button" id="k_off">Turn all off</button>
+      </div>
+      <p id="keyStatus" class="muted" role="status" aria-live="polite"></p>
       <p id="keySettings" class="muted" style="font-size:12px"></p>
     </div>
     <div class="card">
@@ -382,36 +388,46 @@ let keyInfo = null;
 async function apiKey() {
   $('keyCard').classList.remove('hidden');
   try {
-    const d = keyInfo = await api('/api/key');
-    $('keyState').innerHTML = !d.made ? '<p><span class="badge">no key yet</span></p>'
-      : `<p><span class="badge ${d.off ? 'cancelled' : 'done'}">${d.off ? 'off' : 'on'}</span> made ${ago(d.created)}${d.rotated ? ', new key ' + ago(d.rotated) : ''} · last used ${d.last_used ? ago(d.last_used) : 'never'}${d.runs_now ? ` · <span class="badge running">${d.runs_now} going</span>` : ''}</p>${d.problem ? `<p class="err">${esc(d.problem)}</p>` : ''}`;
+    const d = keyInfo = await api('/api/keys');
+    $('keys').innerHTML = d.keys.length ? d.keys.map(k => `<tr data-id="${esc(k.id)}">
+      <td><strong>${esc(k.label)}</strong>${d.off ? ' <span class="badge cancelled">off</span>' : ''}${k.problem ? `<div class="err">${esc(k.problem)}</div>` : ''}</td>
+      <td>${ago(k.created)}</td><td>${k.last_used ? ago(k.last_used) : '<span class="muted">never</span>'}</td>
+      <td><button class="danger" data-rm aria-label="Remove the key ${esc(k.label)}">Remove</button></td></tr>`).join('')
+      : '<tr><td colspan="4" class="muted">No keys yet. Make one below.</td></tr>';
     if (document.activeElement !== $('k_limits')) $('k_limits').value = d.limits;
     const l = d.parsed;
-    $('k_parsed').textContent = l ? `${l.cpus} CPU · ${l.memory_mb} MB · ${l.runs} at once · ${l.workspaces} workspaces · network ${l.network ? 'when asked' : 'never'}${l.ports ? ' · ports' : ''}${(l.gpus || []).length ? ' · GPU ' + l.gpus.join('|') : ''}` : '';
-    $('k_make').textContent = d.made ? 'New key' : 'Make the key';
-    $('k_save').disabled = !d.made; $('k_off').disabled = !d.made;
-    $('k_off').textContent = d.off ? 'Turn on' : 'Turn off';
+    $('k_parsed').innerHTML = (l ? esc(`${l.cpus} CPU · ${l.memory_mb} MB · ${l.runs} at once · ${l.workspaces} workspaces · network ${l.network ? 'when asked' : 'never'}${l.ports ? ' · ports' : ''}${(l.gpus || []).length ? ' · GPU ' + l.gpus.join('|') : ''}`) : '')
+      + (d.problem ? ` <span class="err">${esc(d.problem)}</span>` : '') + (d.runs_now ? ` · <span class="badge running">${d.runs_now} going</span>` : '');
+    $('k_off').textContent = d.off ? 'Turn all on' : 'Turn all off';
     $('keySettings').textContent = d.settings_callers.length ? 'Apps with their own key in Workshop\'s settings (WORKSHOP_KEY_<NAME>) keep it: ' + d.settings_callers.join(', ') + '.' : '';
-  } catch (err) { $('keyStatus').textContent = 'The API key card isn\'t answering: ' + err.message; }
+  } catch (err) { $('keyStatus').textContent = 'The API keys card isn\'t answering: ' + err.message; }
 }
-$('k_make').onclick = async () => {
-  if (keyInfo?.made && !confirm('Make a new API key? The old one stops working now, everywhere it is used.')) return;
+$('keyForm').onsubmit = async e => {
+  e.preventDefault();
   try {
-    const d = await api('/api/key', { method: 'POST' });
+    const d = await api('/api/keys', { method: 'POST', body: JSON.stringify({ label: $('k_label').value.trim() }) });
     const base = location.origin;
+    $('keyTitle').textContent = 'Key for ' + d.made.label;
     $('keyText').textContent = d.key;
     $('keyHow').textContent = `Studio-cli: /settings → Workshop, address ${base}, paste the key\nAny app:  STUDIO_WORKSHOP_URL=${base}  STUDIO_WORKSHOP_KEY=<the key>\nMCP:      ${base}/mcp   with   Authorization: Bearer <the key>\nGateway:  ${base}/v1   with the same header`;
     $('keyBox').classList.remove('hidden'); $('keyCopy').focus();
-    $('keyStatus').textContent = ''; apiKey();
+    $('k_label').value = ''; $('keyStatus').textContent = ''; apiKey();
   } catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
 };
+$('keys').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-rm]'); if (!b) return;
+  const tr = b.closest('tr'), label = tr.querySelector('strong').textContent;
+  if (!confirm('Remove the key "' + label + '"? It stops working now; the other keys keep working.')) return;
+  try { await api('/api/keys/' + tr.dataset.id, { method: 'DELETE' }); $('keyStatus').textContent = 'Removed "' + label + '".'; apiKey(); }
+  catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
+});
 $('k_save').onclick = async () => {
-  try { await api('/api/key', { method: 'PATCH', body: JSON.stringify({ limits: $('k_limits').value.trim() }) }); $('keyStatus').textContent = 'Saved. New runs get these limits; runs going keep theirs.'; apiKey(); }
+  try { await api('/api/keys', { method: 'PATCH', body: JSON.stringify({ limits: $('k_limits').value.trim() }) }); $('keyStatus').textContent = 'Saved. New runs get these limits; runs going keep theirs.'; apiKey(); }
   catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
 };
 $('k_off').onclick = async () => {
   const off = !keyInfo?.off;
-  try { await api('/api/key', { method: 'PATCH', body: JSON.stringify({ off }) }); $('keyStatus').textContent = off ? 'The key is off. Nothing can use it until you turn it on.' : 'The key is on again.'; apiKey(); }
+  try { await api('/api/keys', { method: 'PATCH', body: JSON.stringify({ off }) }); $('keyStatus').textContent = off ? 'All API keys are off until you turn them on.' : 'The API keys are on again.'; apiKey(); }
   catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
 };
 $('keyCopy').onclick = async () => { try { await navigator.clipboard.writeText($('keyText').textContent); $('keyCopy').textContent = 'Copied'; } catch { $('keyCopy').textContent = 'Select and copy it'; } };
