@@ -50,8 +50,24 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 
 ## Callers
 
-One key per app or person. The name is the part after `WORKSHOP_KEY_`, in
-lower case, and it is what the dashboard, Overseer and Radio Tower show.
+**API keys (easiest).** On the dashboard's API keys card (owner only),
+type a label (say, "studio-cli on PonderingOrb") and press **Make a key**.
+Workshop shows it once and keeps only its hash, in `history.db`. Make as
+many as you like, one per machine or app. They all work at once, with no
+restart, on `/api`, `/mcp` and the run gateway `/v1`, act as the one caller
+`api`, and share one set of limits (so 3 runs at once means 3 across all of
+them). The limits start as room for a coding agent
+(`cpus=4,memory_mb=8192,runs=3,workspaces=2,hours=48,minutes=120,network=on`)
+and can be changed on the card: new runs get them, runs going keep theirs.
+**New key** resets one key (after a confirm): same label, the old value stops at once, paste the new one where it goes. **Remove** stops one key at once and leaves the others. **Turn all off**
+stops every key until you turn them on. At most 50 keys.
+
+**Own keys in the settings (optional).** An app that should have its own
+limits and its own name in the history gets a `WORKSHOP_KEY_<NAME>` below.
+These need a restart to change. The name `api` is kept for the API keys.
+
+The name is the part after `WORKSHOP_KEY_`, in lower case, and it is what the
+dashboard, Overseer and Radio Tower show.
 
 ```sh
 WORKSHOP_KEY_TITAN=…

@@ -139,13 +139,78 @@ func (w *Web) Handler() http.Handler {
 		writeJSON(rw, map[string]any{"nodes": w.S.Nodes()})
 	}))
 	if w.GW != nil {
-		w.GW.Register(mux)
+		gm := http.NewServeMux()
+		w.GW.Register(gm)
+		mux.Handle("/v1/", w.S.GatewayAuth(gm))
 	}
 
 	mux.HandleFunc("GET /api/me", func(rw http.ResponseWriter, r *http.Request) {
 		c, read, ok := w.who(r)
 		writeJSON(rw, map[string]any{"signed_in": ok, "caller": c.Name, "owner": c.Owner, "read_only": read, "open": w.S.cfg.Open})
 	})
+	// The dashboard's API keys (apikey.go). Owner only.
+	owner := func(h handler) http.HandlerFunc {
+		return w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+			if !c.Owner {
+				fail(rw, 403, "only Workshop's owner makes API keys")
+				return
+			}
+			h(rw, r, c, read)
+		})
+	}
+	readIn := func(rw http.ResponseWriter, r *http.Request, v any) bool {
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 16<<10)).Decode(v); err != nil {
+			fail(rw, 400, "send a JSON request: "+err.Error())
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /api/keys", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		writeJSON(rw, w.S.APIKeys())
+	}))
+	mux.HandleFunc("POST /api/keys", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		var in struct {
+			Label string `json:"label"`
+		}
+		if !readIn(rw, r, &in) {
+			return
+		}
+		row, key, err := w.S.MakeAPIKey(in.Label)
+		if err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"key": key, "made": row, "note": "the key is shown this once; Workshop keeps only its hash"})
+	}))
+	mux.HandleFunc("PATCH /api/keys", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		var in struct {
+			Limits string `json:"limits"`
+			Off    *bool  `json:"off"`
+		}
+		if !readIn(rw, r, &in) {
+			return
+		}
+		if err := w.S.ChangeAPIKeys(in.Limits, in.Off); err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, w.S.APIKeys())
+	}))
+	mux.HandleFunc("POST /api/keys/{id}/new", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		row, key, err := w.S.RegenAPIKey(r.PathValue("id"))
+		if err != nil {
+			fail(rw, 404, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"key": key, "made": row, "note": "the old key stopped working; this one is shown once"})
+	}))
+	mux.HandleFunc("DELETE /api/keys/{id}", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		if err := w.S.RemoveAPIKey(r.PathValue("id")); err != nil {
+			fail(rw, 404, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"ok": true})
+	}))
 	mux.HandleFunc("GET /api/info", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		writeJSON(rw, w.S.Info(c))
 	}))
@@ -541,7 +606,15 @@ func (s *Shop) Info(c Caller) map[string]any {
 		"mcp_url": strings.TrimRight(s.cfg.PublicURL, "/") + "/mcp", "gateway": "run-gateway/1",
 	}
 	if c.Owner { // the owner sees what each caller was given
-		out["callers"] = s.cfg.Callers
+		var cs []Caller
+		seen := map[string]bool{}
+		for _, c := range s.callers() { // the API keys are one caller
+			if !seen[c.Name] {
+				seen[c.Name] = true
+				cs = append(cs, c)
+			}
+		}
+		out["callers"] = cs
 	}
 	return out
 }

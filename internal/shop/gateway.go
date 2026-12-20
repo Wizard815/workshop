@@ -16,7 +16,7 @@ import (
 // A.U.T.O and Overseer start jobs with the same Go client they already use
 // for each other. Workspaces don't fit the run model; they use /api.
 
-// GatewayKeys are the gateway's keys: the owner's and every caller's, with
+// GatewayKeys are the gateway's keys: the owner's, every caller's and the API keys' (one inner key), with
 // the same names and limits as everywhere else in Workshop.
 func (s *Shop) GatewayKeys() []gateway.Key {
 	var keys []gateway.Key
@@ -25,6 +25,9 @@ func (s *Shop) GatewayKeys() []gateway.Key {
 	}
 	for _, c := range s.cfg.Callers {
 		keys = append(keys, gateway.Key{Caller: c.Name, Hash: c.Hash, Scopes: []string{gateway.ScopeRead, gateway.ScopeRun}})
+	}
+	if s.ak != nil { // the dashboard's API keys, through GatewayAuth
+		keys = append(keys, gateway.NewKey(APIName, s.ak.inner, gateway.ScopeRead, gateway.ScopeRun))
 	}
 	return keys
 }
@@ -36,7 +39,7 @@ func (s *Shop) callerNamed(name string) (Caller, bool) {
 	if name == "owner" {
 		return Caller{Name: "owner", Owner: true}, true
 	}
-	for _, c := range s.cfg.Callers {
+	for _, c := range s.callers() {
 		if c.Name == name {
 			return c, true
 		}
