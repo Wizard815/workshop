@@ -169,9 +169,12 @@ type Shop struct {
 	portRP   *httputil.ReverseProxy
 	portDial func(ctx context.Context, r Run, port int) (net.Conn, error)
 
-	nodes   *nodeHub     // other PCs in node mode
-	db      *store.Store // run history (history.db)
-	closeDB sync.Once
+	pc        *pageCallers // callers made on the dashboard (callers.go)
+	pairOnce  sync.Once
+	pairState *pairing
+	nodes     *nodeHub     // other PCs in node mode
+	db        *store.Store // run history (history.db)
+	closeDB   sync.Once
 
 	// The GPU picker: probe reads a place (tests swap it), pickMu keeps
 	// two picks from taking the same slot.
@@ -210,6 +213,7 @@ func New(cfg Config, dk *docker.Client, fj *forge.Client) (*Shop, error) {
 	}
 	s := &Shop{cfg: cfg, dk: dk, fj: fj, db: db, nodes: &nodeHub{m: map[string]*nodeState{}}, runs: map[string]*Run{}, stop: map[string]context.CancelFunc{}, wake: make(chan struct{}, 1), now: time.Now, quit: make(chan struct{})}
 	s.probe = s.readProbe
+	s.loadCallers()
 	dirs, _ := os.ReadDir(filepath.Join(cfg.DataDir, "runs"))
 	for _, d := range dirs {
 		b, err := os.ReadFile(filepath.Join(cfg.DataDir, "runs", d.Name(), "run.json"))
@@ -436,13 +440,11 @@ func (s *Shop) Caller(key string) (Caller, bool) {
 	if s.cfg.Token != "" && subtle.ConstantTimeCompare([]byte(key), []byte(s.cfg.Token)) == 1 {
 		return Caller{Name: "owner", Owner: true}, true
 	}
-	h := sha256.Sum256([]byte(key))
-	for _, c := range s.cfg.Callers {
-		if subtle.ConstantTimeCompare(h[:], c.Hash[:]) == 1 {
-			return c, true
-		}
+	c, ok := s.callerByHash(sha256.Sum256([]byte(key)))
+	if ok {
+		s.noteUsed(c.Name)
 	}
-	return Caller{}, false
+	return c, ok
 }
 
 // Preset reads tests/<name>.yaml from the tests repo.

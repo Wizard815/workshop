@@ -50,8 +50,29 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 
 ## Callers
 
-One key per app or person. The name is the part after `WORKSHOP_KEY_`, in
-lower case, and it is what the dashboard, Overseer and Radio Tower show.
+One key per app or person. There are two ways to make one:
+
+- **On the dashboard** (the Callers card, owner only): a name, a starting
+  point for the limits, a note. Workshop makes the key and shows it once;
+  it keeps only the hash, in `history.db`. The caller works at once, with no
+  restart, on `/api` and `/mcp`. Limits can be changed (new runs get them;
+  runs going keep theirs), the caller turned off, given a new key (the old
+  one stops at once) or removed (its past runs stay in the history).
+- **Pairing:** an app asks for a key itself (`studio-cli workshop pair
+  http://<workshop>:8175`, or `/settings → Workshop → Pair` in a chat). It
+  shows a 6-letter code; the same code shows under "Waiting to pair" on the
+  Callers card. Change the name or limits if you like and say Yes: the app
+  picks the key up once, by itself. Asks run out after 10 minutes and live
+  only in memory; at most 5 wait at a time. Say Yes only when the codes match.
+- **In the settings** (below), as before. These show on the card read-only.
+
+Dashboard callers are **not on the run gateway** (`/v1`): its keys are fixed
+when Workshop starts, so a removed or rotated key would keep working there.
+Apps that use `/v1` (T.I.T.A.N, A.U.T.O, Overseer) keep a
+`WORKSHOP_KEY_<NAME>`.
+
+The name is the part after `WORKSHOP_KEY_`, in lower case, and it is what the
+dashboard, Overseer and Radio Tower show.
 
 ```sh
 WORKSHOP_KEY_TITAN=…

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -146,6 +147,100 @@ func (w *Web) Handler() http.Handler {
 		c, read, ok := w.who(r)
 		writeJSON(rw, map[string]any{"signed_in": ok, "caller": c.Name, "owner": c.Owner, "read_only": read, "open": w.S.cfg.Open})
 	})
+	// Callers made on the dashboard, and apps pairing for a key (callers.go). Owner only, except the pairing ask and poll.
+	owner := func(h handler) http.HandlerFunc {
+		return w.need("act", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+			if !c.Owner {
+				fail(rw, 403, "only Workshop's owner manages callers")
+				return
+			}
+			h(rw, r, c, read)
+		})
+	}
+	readIn := func(rw http.ResponseWriter, r *http.Request, v any) bool {
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 64<<10)).Decode(v); err != nil {
+			fail(rw, 400, "send a JSON request: "+err.Error())
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /api/callers", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		writeJSON(rw, map[string]any{"callers": w.S.CallerList(), "presets": CallerPresets, "waiting": w.S.PairList(), "mcp_url": strings.TrimRight(w.S.cfg.PublicURL, "/") + "/mcp", "url": strings.TrimRight(w.S.cfg.PublicURL, "/")})
+	}))
+	mux.HandleFunc("POST /api/callers", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		var in CallerInput
+		if !readIn(rw, r, &in) {
+			return
+		}
+		v, key, err := w.S.AddCaller(in)
+		if err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"caller": v, "key": key, "note": "the key is shown this once; Workshop keeps only its hash"})
+	}))
+	mux.HandleFunc("PATCH /api/callers/{name}", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		var in CallerInput
+		if !readIn(rw, r, &in) {
+			return
+		}
+		if err := w.S.ChangeCaller(r.PathValue("name"), in); err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/callers/{name}/rotate", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		key, err := w.S.RotateCaller(r.PathValue("name"))
+		if err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"key": key, "note": "the old key stopped working; this one is shown once"})
+	}))
+	mux.HandleFunc("DELETE /api/callers/{name}", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		if err := w.S.RemoveCaller(r.PathValue("name")); err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/pair", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Name, App, Limits string }
+		if !readIn(rw, r, &in) {
+			return
+		}
+		from, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			from = r.RemoteAddr
+		}
+		code, poll, exp, err := w.S.PairAsk(in.Name, in.App, in.Limits, from)
+		if err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"code": code, "poll": poll, "expires": exp, "next": "show the code; the owner says Yes on Workshop's Callers card; then GET /api/pair/<poll> gives the key once"})
+	})
+	mux.HandleFunc("GET /api/pair/{poll}", func(rw http.ResponseWriter, r *http.Request) {
+		writeJSON(rw, w.S.PairPoll(r.PathValue("poll")))
+	})
+	mux.HandleFunc("POST /api/pairs/{code}/{answer}", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		ans := r.PathValue("answer")
+		if ans != "yes" && ans != "no" {
+			fail(rw, 404, "answer yes or no")
+			return
+		}
+		var in CallerInput
+		if r.ContentLength != 0 && !readIn(rw, r, &in) {
+			return
+		}
+		v, err := w.S.PairAnswer(r.PathValue("code"), ans == "yes", in)
+		if err != nil {
+			fail(rw, 400, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"ok": true, "caller": v})
+	}))
 	mux.HandleFunc("GET /api/info", w.need("read", func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		writeJSON(rw, w.S.Info(c))
 	}))
@@ -541,7 +636,7 @@ func (s *Shop) Info(c Caller) map[string]any {
 		"mcp_url": strings.TrimRight(s.cfg.PublicURL, "/") + "/mcp", "gateway": "run-gateway/1",
 	}
 	if c.Owner { // the owner sees what each caller was given
-		out["callers"] = s.cfg.Callers
+		out["callers"] = s.callers()
 	}
 	return out
 }

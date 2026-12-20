@@ -36,7 +36,7 @@ func (s *Shop) callerNamed(name string) (Caller, bool) {
 	if name == "owner" {
 		return Caller{Name: "owner", Owner: true}, true
 	}
-	for _, c := range s.cfg.Callers {
+	for _, c := range s.callers() {
 		if c.Name == name {
 			return c, true
 		}

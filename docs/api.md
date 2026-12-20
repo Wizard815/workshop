@@ -84,6 +84,13 @@ name) and `run.gpu_reason` (why). Listings and the history carry `gpu`,
 | `GET /api/history/{id}` | one run from the history, with the end of its log (not for the read key) |
 | `GET /api/stats?since=&caller=` | per caller: runs, states, GPU runs, GPU retries, CPU-minutes, average time |
 | `GET /api/gpus` | each GPU place: `place`, `node`, `kind`, `where` (`local`, `node:<name>`, `forge:<label>`, or empty with `reach` saying why), `probe`, `reading` (`util`, `vram_used_mib`, `vram_total_mib`, `temp_c`, `age_s`, `busy`), `error`, `free`, `why`, `workshop_runs`, `yours`; plus `order`, `cpu_order` and the free rules. Reads the GPUs now (up to 2 s). The read key may call it |
+| `GET /api/callers` | owner only: every caller (`from`: `settings` or `page`; limits, note, `off`, `last_used`, `runs_now`, `problem`), the presets and the apps `waiting` to pair. Never a key |
+| `POST /api/callers` | owner only: `{"name", "limits", "defaults", "note"}` → `{caller, key}`; the key is shown this once |
+| `PATCH /api/callers/{name}` | owner only: `{"limits"}`, `{"note"}`, `{"off": true\|false}` (dashboard callers only) |
+| `POST /api/callers/{name}/rotate`, `DELETE /api/callers/{name}` | owner only: a new key (the old one stops now), or remove the caller |
+| `POST /api/pair` | **no key**: an app asks for one, `{"name", "app", "limits"}` → `{code, poll, expires}`. 400 when 5 already wait |
+| `GET /api/pair/{poll}` | **no key**: `waiting`, `denied`, `gone`, or once `approved` with `caller`, `key`, `url`, `mcp_url` |
+| `POST /api/pairs/{code}/yes` or `/no` | owner only; Yes may carry `{"name", "limits"}` to change them first |
 | `GET /api/tests`, `/api/info`, `/api/limits` | named tests, what's offered (the owner also gets every caller's limits and default sizes), your limits |
 
 A local run has `cores_now` and `memory_mb_now` (read every 3 s while it
