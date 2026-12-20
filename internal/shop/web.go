@@ -196,6 +196,14 @@ func (w *Web) Handler() http.Handler {
 		}
 		writeJSON(rw, w.S.APIKeys())
 	}))
+	mux.HandleFunc("POST /api/keys/{id}/new", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
+		row, key, err := w.S.RegenAPIKey(r.PathValue("id"))
+		if err != nil {
+			fail(rw, 404, err.Error())
+			return
+		}
+		writeJSON(rw, map[string]any{"key": key, "made": row, "note": "the old key stopped working; this one is shown once"})
+	}))
 	mux.HandleFunc("DELETE /api/keys/{id}", owner(func(rw http.ResponseWriter, r *http.Request, c Caller, read bool) {
 		if err := w.S.RemoveAPIKey(r.PathValue("id")); err != nil {
 			fail(rw, 404, err.Error())

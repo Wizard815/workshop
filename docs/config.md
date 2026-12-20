@@ -59,7 +59,7 @@ restart, on `/api`, `/mcp` and the run gateway `/v1`, act as the one caller
 them). The limits start as room for a coding agent
 (`cpus=4,memory_mb=8192,runs=3,workspaces=2,hours=48,minutes=120,network=on`)
 and can be changed on the card: new runs get them, runs going keep theirs.
-**Remove** stops one key at once and leaves the others. **Turn all off**
+**New key** resets one key (after a confirm): same label, the old value stops at once, paste the new one where it goes. **Remove** stops one key at once and leaves the others. **Turn all off**
 stops every key until you turn them on. At most 50 keys.
 
 **Own keys in the settings (optional).** An app that should have its own

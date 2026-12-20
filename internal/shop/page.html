@@ -145,7 +145,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
       </form>
       <div id="keyBox" class="hidden card" style="margin-top:12px;border-color:var(--accent)" role="status" aria-live="polite">
         <strong id="keyTitle">New key</strong>
-        <p class="muted" style="margin:4px 0">Shown this once: Workshop keeps only its hash. Copy it now. If you lose it, remove it and make another.</p>
+        <p class="muted" style="margin:4px 0">Shown this once: Workshop keeps only its hash. Copy it now. If you lose it, press New key on its row.</p>
         <div class="row"><code id="keyText" class="mono" style="word-break:break-all;flex:1"></code><button type="button" id="keyCopy">Copy key</button></div>
         <p class="muted" style="margin:8px 0 4px">Where it goes:</p>
         <pre class="log" id="keyHow" style="max-height:none"></pre>
@@ -391,8 +391,8 @@ async function apiKey() {
     const d = keyInfo = await api('/api/keys');
     $('keys').innerHTML = d.keys.length ? d.keys.map(k => `<tr data-id="${esc(k.id)}">
       <td><strong>${esc(k.label)}</strong>${d.off ? ' <span class="badge cancelled">off</span>' : ''}${k.problem ? `<div class="err">${esc(k.problem)}</div>` : ''}</td>
-      <td>${ago(k.created)}</td><td>${k.last_used ? ago(k.last_used) : '<span class="muted">never</span>'}</td>
-      <td><button class="danger" data-rm aria-label="Remove the key ${esc(k.label)}">Remove</button></td></tr>`).join('')
+      <td>${ago(k.created)}${k.rotated ? `<div class="muted" style="font-size:12px">new key ${ago(k.rotated)}</div>` : ''}</td><td>${k.last_used ? ago(k.last_used) : '<span class="muted">never</span>'}</td>
+      <td><div class="row" style="gap:6px;flex-wrap:nowrap"><button data-new aria-label="New key for ${esc(k.label)}">New key</button><button class="danger" data-rm aria-label="Remove the key ${esc(k.label)}">Remove</button></div></td></tr>`).join('')
       : '<tr><td colspan="4" class="muted">No keys yet. Make one below.</td></tr>';
     if (document.activeElement !== $('k_limits')) $('k_limits').value = d.limits;
     const l = d.parsed;
@@ -402,21 +402,28 @@ async function apiKey() {
     $('keySettings').textContent = d.settings_callers.length ? 'Apps with their own key in Workshop\'s settings (WORKSHOP_KEY_<NAME>) keep it: ' + d.settings_callers.join(', ') + '.' : '';
   } catch (err) { $('keyStatus').textContent = 'The API keys card isn\'t answering: ' + err.message; }
 }
-$('keyForm').onsubmit = async e => {
-  e.preventDefault();
-  try {
-    const d = await api('/api/keys', { method: 'POST', body: JSON.stringify({ label: $('k_label').value.trim() }) });
+function showKey(d) {
     const base = location.origin;
-    $('keyTitle').textContent = 'Key for ' + d.made.label;
+    $('keyTitle').textContent = (d.made.rotated ? 'New key for ' : 'Key for ') + d.made.label;
     $('keyText').textContent = d.key;
     $('keyHow').textContent = `Studio-cli: /settings → Workshop, address ${base}, paste the key\nAny app:  STUDIO_WORKSHOP_URL=${base}  STUDIO_WORKSHOP_KEY=<the key>\nMCP:      ${base}/mcp   with   Authorization: Bearer <the key>\nGateway:  ${base}/v1   with the same header`;
     $('keyBox').classList.remove('hidden'); $('keyCopy').focus();
-    $('k_label').value = ''; $('keyStatus').textContent = ''; apiKey();
-  } catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
+    $('keyStatus').textContent = ''; apiKey();
+}
+$('keyForm').onsubmit = async e => {
+  e.preventDefault();
+  try { showKey(await api('/api/keys', { method: 'POST', body: JSON.stringify({ label: $('k_label').value.trim() }) })); $('k_label').value = ''; }
+  catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
 };
 $('keys').addEventListener('click', async e => {
-  const b = e.target.closest('button[data-rm]'); if (!b) return;
+  const b = e.target.closest('button[data-rm],button[data-new]'); if (!b) return;
   const tr = b.closest('tr'), label = tr.querySelector('strong').textContent;
+  if (b.hasAttribute('data-new')) {
+    if (!confirm('Reset the key "' + label + '"?\n\nThe old key stops working now, everywhere it is used. You get a new one to paste there.')) return;
+    try { showKey(await api('/api/keys/' + tr.dataset.id + '/new', { method: 'POST' })); }
+    catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
+    return;
+  }
   if (!confirm('Remove the key "' + label + '"? It stops working now; the other keys keep working.')) return;
   try { await api('/api/keys/' + tr.dataset.id, { method: 'DELETE' }); $('keyStatus').textContent = 'Removed "' + label + '".'; apiKey(); }
   catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }

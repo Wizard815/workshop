@@ -156,6 +156,7 @@ type APIKeyRow struct {
 	ID       string `json:"id"`
 	Label    string `json:"label"`
 	Created  int64  `json:"created"`
+	Rotated  int64  `json:"rotated,omitempty"` // when it last got a new key
 	LastUsed int64  `json:"last_used,omitempty"`
 	Problem  string `json:"problem,omitempty"`
 }
@@ -196,7 +197,7 @@ func (s *Shop) APIKeys() APIKeysView {
 		v.Parsed = &l
 	}
 	for name, r := range s.ak.keys {
-		row := APIKeyRow{ID: strings.TrimPrefix(name, apiKeyPrefix), Label: r.Note, Created: r.Created, LastUsed: max(r.LastUsed, s.ak.used[name])}
+		row := APIKeyRow{ID: strings.TrimPrefix(name, apiKeyPrefix), Label: r.Note, Created: r.Created, Rotated: r.Rotated, LastUsed: max(r.LastUsed, s.ak.used[name])}
 		if raw, err := hex.DecodeString(r.Hash); err != nil || len(raw) != 32 {
 			row.Problem = "its stored hash is broken; remove it and make another"
 		}
@@ -256,6 +257,28 @@ func (s *Shop) MakeAPIKey(label string) (APIKeyRow, string, error) {
 	s.ak.keys[row.Name] = row
 	s.rebuildAPIKeys()
 	return APIKeyRow{ID: id, Label: label, Created: row.Created}, key, nil
+}
+
+// RegenAPIKey gives one key a new value with the same label; the old value
+// stops at once. The new key is shown this once.
+func (s *Shop) RegenAPIKey(id string) (APIKeyRow, string, error) {
+	name := apiKeyPrefix + id
+	key := "wks_" + randHex(24)
+	h := sha256.Sum256([]byte(key))
+	s.ak.mu.Lock()
+	defer s.ak.mu.Unlock()
+	r, ok := s.ak.keys[name]
+	if !ok {
+		return APIKeyRow{}, "", errors.New("no API key with that id")
+	}
+	r.Hash, r.Rotated, r.LastUsed = hex.EncodeToString(h[:]), s.now().Unix(), 0
+	if err := s.db.PutCaller(r); err != nil {
+		return APIKeyRow{}, "", err
+	}
+	s.ak.keys[name] = r
+	delete(s.ak.used, name)
+	s.rebuildAPIKeys()
+	return APIKeyRow{ID: id, Label: r.Note, Created: r.Created, Rotated: r.Rotated}, key, nil
 }
 
 // RemoveAPIKey deletes one key; it stops at once. Runs it started carry on.

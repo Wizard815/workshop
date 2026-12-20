@@ -65,7 +65,7 @@ func TestHTTP_APIKeysMadeOnThePageWorkEverywhereAtOnce(t *testing.T) {
 		return m["key"].(string), m["made"].(map[string]any)["id"].(string)
 	}
 	orb, orbID := mk("studio-cli on orb")
-	box, _ := mk("studio-cli on codebox")
+	box, boxID := mk("studio-cli on codebox")
 	if !strings.HasPrefix(orb, "wks_") || len(orb) < 40 || orb == box {
 		t.Fatalf("keys %q %q", orb, box)
 	}
@@ -115,6 +115,27 @@ func TestHTTP_APIKeysMadeOnThePageWorkEverywhereAtOnce(t *testing.T) {
 			t.Fatalf("the other key stopped on %s", p)
 		}
 	}
+	// New key for one: same label, the old value stops at once, gateway too; the other keys stay.
+	_, m := c.do("POST", "/api/keys/"+boxID+"/new", ownerKey, "")
+	box2, _ := m["key"].(string)
+	if box2 == "" || box2 == box || m["made"].(map[string]any)["label"] != "studio-cli on codebox" {
+		t.Fatalf("new key: %v", m)
+	}
+	for _, p := range []string{"/api/limits", "/v1/ops"} {
+		if code, _ := c.do("GET", p, box, ""); code != 401 {
+			t.Fatalf("the old key still works on %s", p)
+		}
+		if code, _ := c.do("GET", p, box2, ""); code != 200 {
+			t.Fatalf("the new key doesn't work on %s", p)
+		}
+	}
+	if code, _ := c.do("POST", "/api/keys/"+boxID+"/new", titanKey, ""); code != 403 {
+		t.Fatal("a caller reset a key")
+	}
+	if code, _ := c.do("POST", "/api/keys/nope/new", ownerKey, ""); code != 404 {
+		t.Fatal("reset a key that isn't there")
+	}
+	box = box2
 	// Turn all off stops every key, gateway too; on brings them back.
 	c.do("PATCH", "/api/keys", ownerKey, `{"off":true}`)
 	for _, p := range []string{"/api/limits", "/v1/ops"} {
