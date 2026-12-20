@@ -132,37 +132,27 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
       </table>
       <p id="schedStatus" class="muted" role="status" aria-live="polite"></p>
     </div>
-    <div class="card hidden" id="callerCard">
-      <h2 style="margin-top:0" id="ch">Callers</h2>
-      <p class="muted" style="margin-top:0">Apps and agents with their own key and limits. Ones you add here work at once, with no restart, on <span class="mono">/api</span> and <span class="mono">/mcp</span>. Ones from Workshop's settings (<span class="mono">WORKSHOP_KEY_&lt;NAME&gt;</span>) show here read-only and are the only ones on the run gateway <span class="mono">/v1</span>.</p>
-      <div id="pairBox" class="hidden" role="region" aria-labelledby="ph">
-        <h3 id="ph" style="margin:8px 0">Waiting to pair</h3>
-        <p class="muted" style="margin-top:0">Say Yes only if the code matches the one the app shows you.</p>
-        <div id="pairs"></div>
+    <div class="card hidden" id="keyCard">
+      <h2 style="margin-top:0" id="kh">API key</h2>
+      <p class="muted" style="margin-top:0">One key for every agent and app: Studio-cli, Hermes, scripts. It works at once on <span class="mono">/api</span>, <span class="mono">/mcp</span> and <span class="mono">/v1</span>, with no restart. Runs made with it show as <span class="mono">api</span>.</p>
+      <div id="keyState"></div>
+      <label style="margin-top:8px">Limits for runs made with the key (cpus, memory_mb, runs, workspaces, hours, minutes, network, ports, images, gpus …)<input id="k_limits" class="mono" autocomplete="off"></label>
+      <p id="k_parsed" class="muted" style="font-size:12px;margin:4px 0"></p>
+      <div class="row" style="margin-top:8px">
+        <button type="button" class="primary" id="k_make">Make the key</button>
+        <button type="button" id="k_save">Save limits</button>
+        <button type="button" id="k_off">Turn off</button>
       </div>
-      <table aria-labelledby="ch">
-        <thead><tr><th>Caller</th><th>Limits</th><th>Last used</th><th></th></tr></thead>
-        <tbody id="callers"></tbody>
-      </table>
-      <p id="callerStatus" class="muted" role="status" aria-live="polite"></p>
-      <form id="addCaller" aria-labelledby="ah">
-        <h3 id="ah" style="margin:12px 0 8px">Add a caller</h3>
-        <div class="row">
-          <label style="min-width:160px">Name<input id="c_name" required pattern="[a-z][a-z0-9_]{1,31}" placeholder="studiocli" autocomplete="off"></label>
-          <label style="flex:1;min-width:220px">Starting point<select id="c_preset"></select></label>
-          <label style="flex:1;min-width:200px">Note<input id="c_note" placeholder="Studio-cli on PonderingOrb"></label>
-        </div>
-        <label style="margin-top:8px">Limits (cpus, memory_mb, runs, workspaces, hours, minutes, network, ports, images, gpus …)<input id="c_limits" class="mono" autocomplete="off"></label>
-        <div class="row" style="margin-top:8px"><button type="submit" class="primary">Add and make a key</button></div>
-      </form>
+      <p id="keyStatus" class="muted" role="status" aria-live="polite"></p>
       <div id="keyBox" class="hidden card" style="margin-top:12px;border-color:var(--accent)" role="status" aria-live="polite">
-        <strong id="keyTitle">Key</strong>
-        <p class="muted" style="margin:4px 0">Shown this once: Workshop keeps only its hash. Copy it now.</p>
+        <strong>Your API key</strong>
+        <p class="muted" style="margin:4px 0">Shown this once: Workshop keeps only its hash. Copy it now. If you lose it, make a new one.</p>
         <div class="row"><code id="keyText" class="mono" style="word-break:break-all;flex:1"></code><button type="button" id="keyCopy">Copy key</button></div>
-        <p class="muted" style="margin:8px 0 4px">Studio-cli: <span class="mono">/settings → Workshop</span>, or in a shell:</p>
+        <p class="muted" style="margin:8px 0 4px">Where it goes:</p>
         <pre class="log" id="keyHow" style="max-height:none"></pre>
         <button type="button" id="keyDone">Done, hide it</button>
       </div>
+      <p id="keySettings" class="muted" style="font-size:12px"></p>
     </div>
     <div class="card">
       <h2 style="margin-top:0" id="hh">History</h2>
@@ -242,7 +232,7 @@ function show(id) { for (const s of ['login', 'list', 'detail']) $(s).classList.
 function route() {
   clearTimeout(timer);
   const m = location.pathname.match(/^\/runs\/([\w-]+)/);
-  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); $('h_logLabel').classList.toggle('hidden', me.read_only); hist(); scheds(); gpus(); if (me.owner) callers(); }
+  if (m) { curId = m[1]; logOff = 0; $('dLog').textContent = ''; show('detail'); detail(); } else { curId = null; show('list'); list(); $('h_logLabel').classList.toggle('hidden', me.read_only); hist(); scheds(); gpus(); if (me.owner) apiKey(); }
 }
 async function gpus() {
   try {
@@ -388,73 +378,44 @@ $('newForm').onsubmit = async e => {
   try { const d = await api('/api/runs', { method: 'POST', body: JSON.stringify(body) }); $('new').classList.add('hidden'); go('/runs/' + d.run.id); }
   catch (err) { $('newErr').textContent = 'Workshop said no: ' + err.message; }
 };
-let callerInfo = null, pairTimer = null;
-async function callers() {
-  $('callerCard').classList.remove('hidden');
-  clearTimeout(pairTimer);
+let keyInfo = null;
+async function apiKey() {
+  $('keyCard').classList.remove('hidden');
   try {
-    const d = callerInfo = await api('/api/callers');
-    if (!$('c_preset').options.length) {
-      $('c_preset').innerHTML = d.presets.map(p => `<option value="${esc(p.limits)}">${esc(p.title)}</option>`).join('') + '<option value="">Start empty (safe defaults: 1 CPU, 1 GB, 1 run)</option>';
-      $('c_limits').value = d.presets[0]?.limits || '';
-    }
-    $('pairBox').classList.toggle('hidden', !d.waiting.length);
-    $('pairs').innerHTML = d.waiting.map(a => `<div class="card" style="margin:0 0 8px" data-code="${esc(a.code)}">
-      <div class="row"><span class="badge waiting">code ${esc(a.code)}</span><strong>${esc(a.name)}</strong><span class="muted">${esc(a.app)} · from ${esc(a.from)} · asked ${ago(a.created)}</span></div>
-      <div class="row" style="margin-top:8px"><label style="min-width:140px">Name<input data-f="name" value="${esc(a.name)}"></label>
-      <label style="flex:1;min-width:240px">Limits<input data-f="limits" class="mono" value="${esc(a.limits || d.presets[1].limits)}"></label>
-      <button class="primary" data-pair="yes">Yes, make the key</button><button class="danger" data-pair="no">No</button></div></div>`).join('');
-    $('callers').innerHTML = d.callers.map(c => `<tr data-name="${esc(c.name)}">
-      <td><strong>${esc(c.name)}</strong> ${c.from === 'settings' ? '<span class="badge">from settings</span>' : ''}${c.off ? ' <span class="badge cancelled">off</span>' : ''}${c.runs_now ? ` <span class="badge running">${c.runs_now} going</span>` : ''}
-        ${c.note ? `<div class="muted">${esc(c.note)}</div>` : ''}${c.problem ? `<div class="err">${esc(c.problem)}</div>` : ''}</td>
-      <td>${c.from === 'page' ? `<input class="mono" data-f="limits" aria-label="Limits for ${esc(c.name)}" value="${esc(c.limits)}" style="width:100%">` : `<span class="muted">${esc(c.limits)}</span>`}
-        ${c.parsed ? `<div class="muted" style="font-size:12px">${c.parsed.cpus} CPU · ${c.parsed.memory_mb} MB · ${c.parsed.runs} at once · ${c.parsed.workspaces} workspaces · network ${c.parsed.network ? 'when asked' : 'never'}${c.parsed.ports ? ' · ports' : ''}${(c.parsed.gpus || []).length ? ' · GPU ' + esc(c.parsed.gpus.join('|')) : ''}</div>` : ''}</td>
-      <td>${c.last_used ? ago(c.last_used) : '<span class="muted">never</span>'}</td>
-      <td>${c.from === 'page' ? `<div class="row" style="gap:6px;flex-wrap:nowrap"><button data-c="save">Save</button><button data-c="${c.off ? 'on' : 'off'}">${c.off ? 'Turn on' : 'Turn off'}</button><button data-c="rotate">New key</button><button class="danger" data-c="remove" aria-label="Remove ${esc(c.name)}">Remove</button></div>` : ''}</td></tr>`).join('');
-    $('callerStatus').textContent = d.callers.length ? '' : 'No callers yet. Add one below.';
-    if (d.waiting.length) pairTimer = setTimeout(callers, 4000);
-    else pairTimer = setTimeout(callers, 20000);
-  } catch (err) { $('callerStatus').textContent = 'Callers aren\'t answering: ' + err.message; }
+    const d = keyInfo = await api('/api/key');
+    $('keyState').innerHTML = !d.made ? '<p><span class="badge">no key yet</span></p>'
+      : `<p><span class="badge ${d.off ? 'cancelled' : 'done'}">${d.off ? 'off' : 'on'}</span> made ${ago(d.created)}${d.rotated ? ', new key ' + ago(d.rotated) : ''} · last used ${d.last_used ? ago(d.last_used) : 'never'}${d.runs_now ? ` · <span class="badge running">${d.runs_now} going</span>` : ''}</p>${d.problem ? `<p class="err">${esc(d.problem)}</p>` : ''}`;
+    if (document.activeElement !== $('k_limits')) $('k_limits').value = d.limits;
+    const l = d.parsed;
+    $('k_parsed').textContent = l ? `${l.cpus} CPU · ${l.memory_mb} MB · ${l.runs} at once · ${l.workspaces} workspaces · network ${l.network ? 'when asked' : 'never'}${l.ports ? ' · ports' : ''}${(l.gpus || []).length ? ' · GPU ' + l.gpus.join('|') : ''}` : '';
+    $('k_make').textContent = d.made ? 'New key' : 'Make the key';
+    $('k_save').disabled = !d.made; $('k_off').disabled = !d.made;
+    $('k_off').textContent = d.off ? 'Turn on' : 'Turn off';
+    $('keySettings').textContent = d.settings_callers.length ? 'Apps with their own key in Workshop\'s settings (WORKSHOP_KEY_<NAME>) keep it: ' + d.settings_callers.join(', ') + '.' : '';
+  } catch (err) { $('keyStatus').textContent = 'The API key card isn\'t answering: ' + err.message; }
 }
-function showKey(name, key) {
-  $('keyTitle').textContent = 'Key for ' + name;
-  $('keyText').textContent = key;
-  const base = location.origin;
-  $('keyHow').textContent = `studio-cli workshop connect ${base}   # then paste the key\n# or for any app:\nSTUDIO_WORKSHOP_URL=${base}\nSTUDIO_WORKSHOP_KEY=<the key>\n# MCP: ${base}/mcp with Authorization: Bearer <the key>`;
-  $('keyBox').classList.remove('hidden');
-  $('keyCopy').focus();
-}
+$('k_make').onclick = async () => {
+  if (keyInfo?.made && !confirm('Make a new API key? The old one stops working now, everywhere it is used.')) return;
+  try {
+    const d = await api('/api/key', { method: 'POST' });
+    const base = location.origin;
+    $('keyText').textContent = d.key;
+    $('keyHow').textContent = `Studio-cli: /settings → Workshop, address ${base}, paste the key\nAny app:  STUDIO_WORKSHOP_URL=${base}  STUDIO_WORKSHOP_KEY=<the key>\nMCP:      ${base}/mcp   with   Authorization: Bearer <the key>\nGateway:  ${base}/v1   with the same header`;
+    $('keyBox').classList.remove('hidden'); $('keyCopy').focus();
+    $('keyStatus').textContent = ''; apiKey();
+  } catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
+};
+$('k_save').onclick = async () => {
+  try { await api('/api/key', { method: 'PATCH', body: JSON.stringify({ limits: $('k_limits').value.trim() }) }); $('keyStatus').textContent = 'Saved. New runs get these limits; runs going keep theirs.'; apiKey(); }
+  catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
+};
+$('k_off').onclick = async () => {
+  const off = !keyInfo?.off;
+  try { await api('/api/key', { method: 'PATCH', body: JSON.stringify({ off }) }); $('keyStatus').textContent = off ? 'The key is off. Nothing can use it until you turn it on.' : 'The key is on again.'; apiKey(); }
+  catch (err) { $('keyStatus').textContent = 'Workshop said no: ' + err.message; }
+};
 $('keyCopy').onclick = async () => { try { await navigator.clipboard.writeText($('keyText').textContent); $('keyCopy').textContent = 'Copied'; } catch { $('keyCopy').textContent = 'Select and copy it'; } };
 $('keyDone').onclick = () => { $('keyText').textContent = ''; $('keyBox').classList.add('hidden'); $('keyCopy').textContent = 'Copy key'; };
-$('c_preset').onchange = () => { $('c_limits').value = $('c_preset').value; };
-$('addCaller').onsubmit = async e => {
-  e.preventDefault();
-  try {
-    const d = await api('/api/callers', { method: 'POST', body: JSON.stringify({ name: $('c_name').value.trim(), limits: $('c_limits').value.trim(), note: $('c_note').value.trim() }) });
-    showKey(d.caller.name, d.key); $('c_name').value = ''; $('c_note').value = ''; callers();
-  } catch (err) { $('callerStatus').textContent = 'Workshop said no: ' + err.message; }
-};
-$('callers').addEventListener('click', async e => {
-  const b = e.target.closest('button[data-c]'); if (!b) return;
-  const tr = b.closest('tr'), name = tr.dataset.name, act = b.dataset.c;
-  try {
-    if (act === 'save') { await api('/api/callers/' + name, { method: 'PATCH', body: JSON.stringify({ limits: tr.querySelector('[data-f=limits]').value.trim() }) }); $('callerStatus').textContent = 'Saved ' + name + '. New runs get these limits; runs going keep theirs.'; }
-    if (act === 'on' || act === 'off') { await api('/api/callers/' + name, { method: 'PATCH', body: JSON.stringify({ off: act === 'off' }) }); $('callerStatus').textContent = name + ' is ' + act + '.'; }
-    if (act === 'rotate') { if (!confirm('Make a new key for ' + name + '? The old one stops working now.')) return; const d = await api('/api/callers/' + name + '/rotate', { method: 'POST' }); showKey(name, d.key); }
-    if (act === 'remove') { if (!confirm('Remove ' + name + '? Its key stops working now; its past runs stay in the history.')) return; await api('/api/callers/' + name, { method: 'DELETE' }); $('callerStatus').textContent = 'Removed ' + name + '.'; }
-    callers();
-  } catch (err) { $('callerStatus').textContent = 'Workshop said no: ' + err.message; }
-});
-$('pairs').addEventListener('click', async e => {
-  const b = e.target.closest('button[data-pair]'); if (!b) return;
-  const box = b.closest('[data-code]'), code = box.dataset.code, yes = b.dataset.pair === 'yes';
-  try {
-    const body = yes ? JSON.stringify({ name: box.querySelector('[data-f=name]').value.trim(), limits: box.querySelector('[data-f=limits]').value.trim(), note: '' }) : '{}';
-    const d = await api('/api/pairs/' + code + '/' + (yes ? 'yes' : 'no'), { method: 'POST', body });
-    $('callerStatus').textContent = yes ? `Paired ${d.caller.name}. The app picks its key up by itself; it is not shown here.` : 'Said no.';
-    callers();
-  } catch (err) { $('callerStatus').textContent = 'Workshop said no: ' + err.message; }
-});
 $('loginForm').onsubmit = async e => {
   e.preventDefault(); $('loginErr').textContent = '';
   try { await api('/login', { method: 'POST', body: JSON.stringify({ token: $('tok').value }) }); boot(); }

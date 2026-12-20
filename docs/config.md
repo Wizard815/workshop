@@ -50,26 +50,20 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 
 ## Callers
 
-One key per app or person. There are two ways to make one:
+**The API key (easiest).** On the dashboard's API key card (owner only),
+press **Make the key**. Workshop shows it once and keeps only its hash, in
+`history.db`. It works at once, with no restart, on `/api`, `/mcp` and the
+run gateway `/v1`, for every agent and app you give it to. Runs made with
+it show as the caller `api`. Its limits start as room for a coding agent
+(`cpus=4,memory_mb=8192,runs=3,workspaces=2,hours=48,minutes=120,network=on`)
+and can be changed on the card: new runs get them, runs going keep theirs.
+**New key** stops the old one at once, everywhere. **Turn off** stops it
+until you turn it on. If an app leaks it, press New key and paste the new
+one where it is used.
 
-- **On the dashboard** (the Callers card, owner only): a name, a starting
-  point for the limits, a note. Workshop makes the key and shows it once;
-  it keeps only the hash, in `history.db`. The caller works at once, with no
-  restart, on `/api` and `/mcp`. Limits can be changed (new runs get them;
-  runs going keep theirs), the caller turned off, given a new key (the old
-  one stops at once) or removed (its past runs stay in the history).
-- **Pairing:** an app asks for a key itself (`studio-cli workshop pair
-  http://<workshop>:8175`, or `/settings → Workshop → Pair` in a chat). It
-  shows a 6-letter code; the same code shows under "Waiting to pair" on the
-  Callers card. Change the name or limits if you like and say Yes: the app
-  picks the key up once, by itself. Asks run out after 10 minutes and live
-  only in memory; at most 5 wait at a time. Say Yes only when the codes match.
-- **In the settings** (below), as before. These show on the card read-only.
-
-Dashboard callers are **not on the run gateway** (`/v1`): its keys are fixed
-when Workshop starts, so a removed or rotated key would keep working there.
-Apps that use `/v1` (T.I.T.A.N, A.U.T.O, Overseer) keep a
-`WORKSHOP_KEY_<NAME>`.
+**Own keys in the settings (optional).** An app that should have its own
+limits and its own name in the history gets a `WORKSHOP_KEY_<NAME>` below.
+These need a restart to change. The name `api` is kept for the API key.
 
 The name is the part after `WORKSHOP_KEY_`, in lower case, and it is what the
 dashboard, Overseer and Radio Tower show.
