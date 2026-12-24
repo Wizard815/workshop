@@ -32,3 +32,5 @@ Docker (root inside the container so it can enforce cgroups; runs are user-names
 - Secrets in env vars only. Dependencies pinned, at least two weeks old.
 - New behaviour gets a test (`go test ./...`), security rules especially. Real Docker: `WORKSHOP_TEST_DOCKER=unix:///var/run/docker.sock WORKSHOP_TEST_IMAGE=alpine:3.20 go test ./...`. Test names: `TestShop_*`, `TestRunner_*`, `TestHTTP_*`, `TestGateway_*`, `TestConfig_*`, `TestDocker_*`.
 - Run `gofmt -w .` and `go vet ./...` before committing.
+
+Where the work stands and what is next (2026-12-24): [HANDOFF.md](HANDOFF.md).
