@@ -12,7 +12,10 @@ when the run ends. Use the **Station** button, or send a run to `/api/runs`:
 
 - **What starts:** the image's `ENTRYPOINT` and `CMD`, or `command` if given.
   The image needs `/bin/sh`.
-- **Ports:** leave `ports` out to use the image's `EXPOSE` (1024 and up).
+- **Ports:** leave `ports` out to use the image's `EXPOSE` (1024 and up,
+  less Docker's own 2375 and 2376). The lowest gets the web page.
+- **Keys:** give a station its own key for any app it calls. B.M.O, for one,
+  ends every run under its Workshop key when it starts.
 - **Mirrors:** a mirrored repo is synced before the build.
 - **Limits:** the build and the run get the run's CPUs and memory; `minutes`
   is the build's time limit and then the setup's. The build gets the repo

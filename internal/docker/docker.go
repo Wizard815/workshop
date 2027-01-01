@@ -755,7 +755,9 @@ func (c *Client) ImageConfig(ctx context.Context, image string) (Image, error) {
 	img := Image{Entrypoint: out.Config.Entrypoint, Cmd: out.Config.Cmd, WorkDir: out.Config.WorkingDir}
 	for p := range out.Config.ExposedPorts {
 		n, proto, _ := strings.Cut(p, "/")
-		if v, err := strconv.Atoi(n); err == nil && v >= 1024 && v <= 65535 && proto != "udp" {
+		// 2375 and 2376 are a Docker daemon's, left over from a dind base
+		// image: never an app's web page.
+		if v, err := strconv.Atoi(n); err == nil && v >= 1024 && v <= 65535 && v != 2375 && v != 2376 && proto != "udp" {
 			img.Ports = append(img.Ports, v)
 		}
 	}
