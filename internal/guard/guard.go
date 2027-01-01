@@ -20,6 +20,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -88,6 +89,9 @@ var (
 		{"GET", regexp.MustCompile(`^/exec/[A-Za-z0-9]{1,128}/json$`), ""},
 		{"POST", regexp.MustCompile(`^/images/create$`), "pull"},
 		{"GET", regexp.MustCompile(`^/images/[A-Za-z0-9][A-Za-z0-9_./:@-]{0,255}/json$`), ""},
+		// Stations: building an image, and removing only built ones.
+		{"POST", regexp.MustCompile(`^/build$`), "build"},
+		{"DELETE", regexp.MustCompile(`^/images/localhost/station/[a-z0-9-]+/[a-z0-9-]+:[a-z0-9-]+$`), ""},
 	}
 )
 
@@ -123,6 +127,17 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			deny(w, r, "images/create without fromImage (pulls only)")
 			return
 		}
+	case "build":
+		if why := g.Policy.checkBuild(r.URL.Query()); why != "" {
+			deny(w, r, why)
+			return
+		}
+		if r.Header.Get("Content-Type") != "application/x-tar" {
+			deny(w, r, "a build whose context isn't a tar")
+			return
+		}
+		r.Header.Del("X-Registry-Config")
+		r.Header.Del("X-Registry-Auth")
 	case "create", "exec":
 		if check == "create" {
 			for k := range r.URL.Query() {
@@ -344,4 +359,47 @@ func Serve(ctx context.Context, l net.Listener, g *Guard) error {
 		return err
 	}
 	return nil
+}
+
+var (
+	reStationTag = regexp.MustCompile(`^localhost/station/[a-z0-9-]+/[a-z0-9-]+:[a-z0-9-]+$`)
+	buildKeys    = map[string]bool{"version": true, "t": true, "dockerfile": true, "rm": true, "forcerm": true,
+		"memory": true, "memswap": true, "cpuperiod": true, "cpuquota": true, "networkmode": true}
+)
+
+// checkBuild lets through one kind of image build: the legacy builder, a
+// station's name, a CPU and memory limit, and none or the default network.
+// Anything else (a remote context, host network, extra hosts, another
+// cgroup, security options) is refused because its key isn't listed.
+func (p Policy) checkBuild(q url.Values) string {
+	for k, v := range q {
+		if !buildKeys[k] || len(v) != 1 {
+			return "build with " + k
+		}
+	}
+	if q.Get("version") != "1" {
+		return "a build that isn't the legacy builder (version=1)"
+	}
+	if !reStationTag.MatchString(q.Get("t")) {
+		return "a build tagged other than localhost/station/..."
+	}
+	if d := q.Get("dockerfile"); d == "" || strings.HasPrefix(d, "/") || strings.Contains(d, "..") {
+		return "dockerfile " + d
+	}
+	if n := q.Get("networkmode"); n != "" && n != "none" {
+		return "build network " + n
+	}
+	num := func(k string) int64 {
+		n, _ := strconv.ParseInt(q.Get(k), 10, 64)
+		return n
+	}
+	mem := num("memory")
+	if mem <= 0 || num("memswap") != mem || (p.MaxMemoryMB > 0 && mem > p.MaxMemoryMB<<20) {
+		return "a build without a memory limit, or over one run's"
+	}
+	quota := num("cpuquota")
+	if num("cpuperiod") != 100000 || quota <= 0 || (p.MaxCPUs > 0 && float64(quota) > p.MaxCPUs*100000) {
+		return "a build without a CPU limit, or over one run's"
+	}
+	return ""
 }

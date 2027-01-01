@@ -51,8 +51,20 @@ type Spec struct {
 	// with its own key. Workspaces only, and only with ports=on in its limits.
 	Ports []int `json:"ports,omitempty" yaml:"ports"`
 
+	// Stations: Build is a Dockerfile in Repo; Workshop builds it and the run
+	// uses that image. Preview is one of Ports, also served on a port of its
+	// own so an app's web page and login work. Settings names a file of
+	// variables the owner saved (<data>/settings/<name>.env).
+	Build    string `json:"build,omitempty" yaml:"build"`
+	Preview  int    `json:"preview,omitempty" yaml:"preview"`
+	Settings string `json:"settings,omitempty" yaml:"settings"`
+
 	// Held in the queue: Hold waits for a release (POST /api/runs/{id}/release),
 	// StartAt (unix seconds) waits for that time. Neither is kept in the run's spec.
+	// Set by Workshop while it starts a station: the app's start command,
+	// and what the request left to the image.
+	start string
+
 	Hold    bool  `json:"hold,omitempty" yaml:"-"`
 	StartAt int64 `json:"start_at,omitempty" yaml:"-"`
 }
@@ -153,6 +165,18 @@ func (s Spec) merge(p Spec) Spec {
 	if len(s.Ports) == 0 {
 		s.Ports = p.Ports
 	}
+	if s.Build == "" {
+		s.Build = p.Build
+	}
+	if s.Preview == 0 {
+		s.Preview = p.Preview
+	}
+	if s.Settings == "" {
+		s.Settings = p.Settings
+	}
+	if s.Repo == "" {
+		s.Repo, s.Ref = p.Repo, p.Ref
+	}
 	return s
 }
 
@@ -172,6 +196,9 @@ type Limits struct {
 	Backends   []string `json:"backends"` // local, forge
 	Nodes      []string `json:"nodes"`    // places it may run: here, node names, * = all
 	Ports      bool     `json:"ports"`    // workspaces may serve ports through Workshop
+	Build      bool     `json:"build"`    // may build images from forge repos
+	Preview    bool     `json:"preview"`  // may give a workspace its own web port
+	Settings   []string `json:"settings"` // saved settings it may use; * = all
 }
 
 // Caller is an app or person with a key.
@@ -276,7 +303,7 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 	if len(s.Packages) > 200 {
 		return fmt.Errorf("%d packages: 200 at most", len(s.Packages))
 	}
-	if !s.Keep && strings.TrimSpace(s.Command) == "" {
+	if !s.Keep && strings.TrimSpace(s.Command) == "" && s.Build == "" {
 		return fmt.Errorf("command is empty: say what to run (or keep: true for a workspace)")
 	}
 	for k := range s.Env {
@@ -344,6 +371,9 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 			seen[p] = true
 		}
 	}
+	if err := s.checkStation(c); err != nil {
+		return err
+	}
 	if c.Owner {
 		return nil
 	}
@@ -363,7 +393,7 @@ func (s Spec) check(c Caller, gpus map[string]bool, maxMinutes int) error {
 	if s.Minutes > l.Minutes {
 		return fmt.Errorf("%s may run %d minutes at most, asked for %d", c.Name, l.Minutes, s.Minutes)
 	}
-	if !globAny(l.Images, s.Image) {
+	if s.Build == "" && !globAny(l.Images, s.Image) {
 		return fmt.Errorf("%s may not use image %s (allowed: %s)", c.Name, s.Image, strings.Join(l.Images, ", "))
 	}
 	if s.HasNetwork() && !l.Network {

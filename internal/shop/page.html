@@ -57,6 +57,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
       <option value="midnight">Midnight</option><option value="forge">Forge</option><option value="terminal">Terminal</option>
     </select></label>
   <button id="newBtn" class="primary hidden" aria-expanded="false">New run</button>
+  <button id="stationBtn" class="primary hidden" aria-expanded="false">Station</button>
   <button id="logoutBtn" class="hidden">Log out</button>
 </header>
 <main>
@@ -100,6 +101,29 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
         <button type="submit" class="primary">Start</button>
       </div>
       <p id="newErr" class="err" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+
+  <section id="station" class="card hidden" aria-labelledby="sh">
+    <h2 id="sh" style="margin-top:0">New station</h2>
+    <p class="muted" style="margin-top:0">Workshop builds an app from a branch, runs it with its own web page, and removes it later.</p>
+    <form id="stationForm">
+      <div class="grid">
+        <label style="grid-column:span 2">Repo on the forge (owner/name)<input id="s_repo" placeholder="wizard/myapp" required></label>
+        <label style="grid-column:span 2">Branch<input id="s_ref" placeholder="main"></label>
+        <label>Dockerfile<input id="s_build" value="Dockerfile" required></label>
+        <label>Web port<input id="s_port" type="number" min="1024" max="65535" placeholder="the image's"></label>
+        <label>Saved settings<input id="s_settings" placeholder="none"></label>
+        <label>Hours<input id="s_hours" type="number" step="0.5" min="0.5" value="4"></label>
+        <label>CPUs<input id="s_cpus" type="number" step="0.5" min="0.5" value="2"></label>
+        <label>Memory (MB)<input id="s_mem" type="number" min="64" value="4096"></label>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label class="check"><input id="s_net" type="checkbox"> Network for the app (off unless ticked; the build has it)</label>
+        <span class="sp" style="flex:1"></span>
+        <button type="submit" class="primary">Build and start</button>
+      </div>
+      <p id="stationErr" class="err" role="status" aria-live="polite"></p>
     </form>
   </section>
 
@@ -182,6 +206,7 @@ pre.log { background:var(--log-bg,#151412); color:var(--log-ink,#e7e2d8); paddin
 
   <section id="detail" class="hidden">
     <div class="row" style="margin-bottom:12px"><a class="btn" href="/" id="back">← All runs</a><span style="flex:1"></span>
+      <a class="btn hidden" id="appBtn" target="_blank" rel="noopener">Open app</a>
       <a class="btn hidden" id="outBtn">Download /work/out</a>
       <a class="btn hidden" id="forgeBtn" target="_blank" rel="noopener">Open in Forgejo</a>
       <button class="hidden" id="releaseBtn">Release: send it now</button>
@@ -228,6 +253,7 @@ async function boot() {
   $('who').textContent = me.owner ? 'signed in as the owner' : 'signed in as ' + me.caller;
   $('logoutBtn').classList.toggle('hidden', me.open);
   $('newBtn').classList.toggle('hidden', me.read_only);
+  $('stationBtn').classList.toggle('hidden', me.read_only);
   info = await api('/api/info');
   for (const g of info.gpus || []) $('f_gpu').insertAdjacentHTML('beforeend', `<option>${esc(g.name)}</option>`);
   if ((info.nodes || []).length) { $('f_nodeL').classList.remove('hidden'); $('f_backend').insertAdjacentHTML('beforeend', '<option>node</option>'); for (const n of info.nodes) $('f_node').insertAdjacentHTML('beforeend', `<option>${esc(n.name)}</option>`); }
@@ -322,6 +348,7 @@ async function detail() {
       ['Started', r.started ? new Date(r.started * 1000).toLocaleString() : ''], ['Took', dur(r.started, r.finished)], ['Peak', r.peak_memory_mb ? `${r.peak_memory_mb} MB, ${r.peak_cores} cores` : ''],
       ['Expires', r.expires ? new Date(r.expires * 1000).toLocaleString() : ''], ['Node', r.node && r.node !== 'local' ? r.node : ''], ['Why this GPU', r.gpu_reason || ''], ['Retry of', r.retry_of || ''], ['Tried again as', r.retried_as && r.retried_as !== '(starting)' ? r.retried_as : ''], ['Command', s.command || '']].filter(x => x[1]);
     $('dKV').innerHTML = kv.map(([k, v]) => `<div>${esc(k)}</div><div class="mono" style="white-space:pre-wrap">${esc(v)}</div>`).join('');
+    $('appBtn').classList.toggle('hidden', !r.preview_port); $('appBtn').href = `http://${location.hostname}:${r.preview_port}/`;
     $('outBtn').classList.toggle('hidden', !r.out_bytes); $('outBtn').href = `/api/runs/${r.id}/out`;
     $('forgeBtn').classList.toggle('hidden', !r.forge_url); $('forgeBtn').href = r.forge_url || '#';
     $('releaseBtn').classList.toggle('hidden', r.state !== 'held' || me.read_only);
@@ -367,6 +394,17 @@ $('scheds').addEventListener('click', async e => {
     scheds();
   } catch (err) { $('schedStatus').textContent = err.message; }
 });
+$('stationBtn').onclick = () => { const h = $('station').classList.toggle('hidden'); $('stationBtn').setAttribute('aria-expanded', String(!h)); if (!h) $('s_repo').focus(); };
+$('stationForm').onsubmit = async e => {
+  e.preventDefault(); $('stationErr').textContent = '';
+  const n = id => { const v = $(id).value; return v === '' ? undefined : Number(v); };
+  const port = n('s_port');
+  const body = { title: $('s_repo').value + ' ' + ($('s_ref').value || ''), repo: $('s_repo').value.trim(), ref: $('s_ref').value.trim() || undefined, build: $('s_build').value.trim(),
+    keep: true, hours: n('s_hours'), minutes: 30, cpus: n('s_cpus'), memory_mb: n('s_mem'), network: $('s_net').checked, settings: $('s_settings').value.trim() || undefined,
+    ports: port ? [port] : undefined, preview: port };
+  try { const d = await api('/api/runs', { method: 'POST', body: JSON.stringify(body) }); $('station').classList.add('hidden'); go('/runs/' + d.run.id); }
+  catch (err) { $('stationErr').textContent = 'Workshop said no: ' + err.message; }
+};
 $('newForm').onsubmit = async e => {
   e.preventDefault(); $('newErr').textContent = '';
   const n = id => { const v = $(id).value; return v === '' ? undefined : Number(v); };

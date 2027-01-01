@@ -67,6 +67,9 @@ const specProps = `
  "minutes": {"type": "integer", "description": "time limit"},
  "network": {"type": "boolean", "description": "true = give the run a network (off by default; packages need it)"},
  "backend": {"type": "string", "enum": ["auto", "local", "forge"]},
+ "build": {"type": "string", "description": "a Dockerfile in repo (e.g. Dockerfile): build it and run that image; leave command empty to run what the image runs. With keep: true the app starts and stays up"},
+ "preview": {"type": "integer", "description": "one of ports: also serve it on a port of its own, so a web page and its login work (preview_port in the run says which)"},
+ "settings": {"type": "string", "description": "name of saved settings the owner made; their variables are set in the run"},
  "title": {"type": "string"}`
 
 func schema(props string, required ...string) json.RawMessage {

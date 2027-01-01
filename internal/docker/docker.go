@@ -14,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -669,4 +671,99 @@ func CoresUsed(prev, cur Usage) float64 {
 		return 0
 	}
 	return float64(cur.CPUTotal-prev.CPUTotal) / float64(cur.SystemCPU-prev.SystemCPU) * float64(cur.OnlineCPUs)
+}
+
+// BuildSpec is one image build, held to the run's CPUs and memory. The
+// legacy builder is asked for (version=1): its steps are ordinary
+// containers, under the daemon's cgroup and user namespace, with limits.
+type BuildSpec struct {
+	Tag        string
+	Dockerfile string
+	CPUs       float64
+	MemoryMB   int64
+	NoNetwork  bool
+}
+
+// Build builds an image from a tar of the context, writing the output to out.
+func (c *Client) Build(ctx context.Context, b BuildSpec, buildContext io.Reader, out io.Writer) error {
+	mem := strconv.FormatInt(b.MemoryMB<<20, 10)
+	q := url.Values{
+		"version": {"1"}, "t": {b.Tag}, "dockerfile": {b.Dockerfile}, "rm": {"1"}, "forcerm": {"1"},
+		"memory": {mem}, "memswap": {mem},
+		"cpuperiod": {"100000"}, "cpuquota": {strconv.FormatInt(int64(b.CPUs*100000), 10)},
+	}
+	if b.NoNetwork {
+		q.Set("networkmode", "none")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/build?"+q.Encode(), buildContext)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-tar")
+	// The client's own timeout is for short calls; ctx bounds a build.
+	hc := *c.http
+	hc.Timeout = 0
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("docker: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return &Error{Status: resp.StatusCode, Message: strings.TrimSpace(string(msg))}
+	}
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var m struct {
+			Stream string `json:"stream"`
+			Error  string `json:"error"`
+		}
+		if err := dec.Decode(&m); err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return fmt.Errorf("docker build: %w", err)
+		}
+		if m.Error != "" {
+			return fmt.Errorf("docker build: %s", m.Error)
+		}
+		_, _ = io.WriteString(out, m.Stream)
+	}
+}
+
+// Image is what an image says about running it.
+type Image struct {
+	Entrypoint []string
+	Cmd        []string
+	WorkDir    string
+	Ports      []int // the TCP ports it exposes, from 1024, lowest first
+}
+
+// ImageConfig reads an image's run settings.
+func (c *Client) ImageConfig(ctx context.Context, image string) (Image, error) {
+	var out struct {
+		Config struct {
+			Entrypoint   []string
+			Cmd          []string
+			WorkingDir   string
+			ExposedPorts map[string]struct{}
+		}
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/images/"+image+"/json", nil, &out); err != nil {
+		return Image{}, err
+	}
+	img := Image{Entrypoint: out.Config.Entrypoint, Cmd: out.Config.Cmd, WorkDir: out.Config.WorkingDir}
+	for p := range out.Config.ExposedPorts {
+		n, proto, _ := strings.Cut(p, "/")
+		if v, err := strconv.Atoi(n); err == nil && v >= 1024 && v <= 65535 && proto != "udp" {
+			img.Ports = append(img.Ports, v)
+		}
+	}
+	slices.Sort(img.Ports)
+	return img, nil
+}
+
+// RemoveImage deletes a built image.
+func (c *Client) RemoveImage(ctx context.Context, image string) error {
+	return c.do(ctx, http.MethodDelete, "/images/"+image, nil, "", nil)
 }

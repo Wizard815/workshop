@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -47,7 +48,9 @@ func (w *Web) who(r *http.Request) (c Caller, read bool, ok bool) {
 		c, ok := w.S.Caller(t)
 		return c, false, ok
 	}
-	if ck, err := r.Cookie(cookieName); err == nil {
+	// A station's web page is on the same host at another port, which the
+	// browser counts as the same site: it must not act with the login.
+	if ck, err := r.Cookie(cookieName); err == nil && w.sameOrigin(r) {
 		w.mu.Lock()
 		exp, ok := w.sessions[ck.Value]
 		w.mu.Unlock()
@@ -75,6 +78,24 @@ func (w *Web) need(level string, h handler) http.HandlerFunc {
 		}
 		h(rw, r, c, read)
 	}
+}
+
+// sameOrigin is false for a request another page's script sent: one with an
+// Origin that isn't this Workshop.
+func (w *Web) sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || (r.Method == http.MethodGet && r.Header.Get("Upgrade") == "") {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Host == r.Host {
+		return true
+	}
+	pub, err := url.Parse(w.S.cfg.PublicURL)
+	return err == nil && u.Host == pub.Host
 }
 
 // sees says whether a caller may see a run: its own, or everything for the
@@ -576,7 +597,7 @@ func listed(r Run) map[string]any {
 		"image": r.Spec.Image, "gpu": r.Spec.GPU, "cpus": r.Spec.CPUs, "memory_mb": r.Spec.MemoryMB, "created": r.Created, "started": r.Started,
 		"finished": r.Finished, "exit_code": r.ExitCode, "peak_cores": r.PeakCores, "peak_memory_mb": r.PeakMemoryMB, "runner": r.Runner,
 		"summary": Summary(r), "link": "/runs/" + r.ID, "out_bytes": r.OutBytes, "note": r.Note, "error": r.Error,
-		"hold": r.Hold, "start_at": r.StartAt, "node": placeNode(r.Node), "gpu_reason": r.GPUReason, "ports": r.Spec.Ports, "cores_now": r.CoresNow, "memory_mb_now": r.MemoryMBNow,
+		"hold": r.Hold, "start_at": r.StartAt, "node": placeNode(r.Node), "gpu_reason": r.GPUReason, "ports": r.Spec.Ports, "preview": r.Spec.Preview, "preview_port": r.PreviewPort, "build": r.Spec.Build, "cores_now": r.CoresNow, "memory_mb_now": r.MemoryMBNow,
 	}
 }
 

@@ -89,6 +89,11 @@ func ConfigFromEnv(env []string) (Config, error) {
 		MaxOutMB:        int64(num("WORKSHOP_MAX_OUT_MB", 1024)),
 		KeepRuns:        int(num("WORKSHOP_KEEP_RUNS", 500)),
 	}
+	preview, err := parsePortRange(get("WORKSHOP_PREVIEW_PORTS", ""))
+	if err != nil {
+		return c, fmt.Errorf("WORKSHOP_PREVIEW_PORTS: %w", err)
+	}
+	c.PreviewPorts = preview
 	gpus, err := ParseGPUs(get("WORKSHOP_GPUS", ""))
 	if err != nil {
 		errs = append(errs, "WORKSHOP_GPUS: "+err.Error())

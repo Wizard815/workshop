@@ -36,6 +36,7 @@ All settings are env vars (put them in `.env`). Keys: `openssl rand -hex 24`
 | `WORKSHOP_MAX_MINUTES` | `360` | longest job for anyone |
 | `WORKSHOP_IDLE_PAUSE` | `10m` | a quiet workspace is paused after this (use through the port proxy counts as use) |
 | `WORKSHOP_RELAY_BIN` | Workshop itself | the static binary copied into a workspace with `ports` as `/work/.workshop/relay`. A cgo build won't start in most images; the run then fails and says so |
+| `WORKSHOP_PREVIEW_PORTS` | off | a range like `8720-8729` for stations' own web pages ([stations.md](stations.md)). Publish the same range from the container |
 | `WORKSHOP_QUEUE_WAIT` | `2h` | how long a Forgejo job may wait for a runner |
 | `WORKSHOP_MAX_IN_MB`, `WORKSHOP_MAX_OUT_MB` | `512`, `1024` | files into a run (repo + files), and `/work/out` back |
 | `WORKSHOP_KEEP_RUNS` | `500` | finished runs kept on disk |
