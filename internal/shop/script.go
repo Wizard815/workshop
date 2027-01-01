@@ -45,6 +45,10 @@ if [ -s "$W/.workshop/setup.sh" ]; then
   sh -e "$W/.workshop/setup.sh" || { rc=$?; say "setup failed"; finish "$rc"; }
 fi
 if [ "$WORKSHOP_KEEP" = 1 ]; then
+  if [ -s "$W/.workshop/start.sh" ]; then
+    say "starting the app"
+    ( sh "$W/.workshop/start.sh"; say "the app stopped (exit $?)" ) &
+  fi
   say "ready"
   while :; do sleep 3600; done
 fi
@@ -227,6 +231,13 @@ func buildIn(id string, s Spec, repo io.Reader, max int64) ([]byte, error) {
 		{"work/.workshop/setup.sh", 0o755, s.Setup},
 		{"work/.workshop/command.sh", 0o755, s.Command},
 	}
+	if s.start != "" {
+		files = append(files, struct {
+			name string
+			mode int64
+			data string
+		}{"work/.workshop/start.sh", 0o755, s.start})
+	}
 	for _, f := range files {
 		if err := t.file(f.name, f.mode, []byte(f.data)); err != nil {
 			return nil, err
@@ -307,4 +318,53 @@ func dockerOptions(s Spec, g GPU) string {
 		}
 	}
 	return strings.Join(opts, " ")
+}
+
+// buildContext writes the repo archive (gzipped, one top folder) as the plain
+// tar a Docker build reads.
+func buildContext(w io.Writer, gz io.Reader, max int64) error {
+	zr, err := gzip.NewReader(gz)
+	if err != nil {
+		return fmt.Errorf("repo archive: %w", err)
+	}
+	tr, tw := tar.NewReader(zr), tar.NewWriter(w)
+	var size int64
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return tw.Close()
+		}
+		if err != nil {
+			return fmt.Errorf("repo archive: %w", err)
+		}
+		_, rest, ok := strings.Cut(strings.TrimPrefix(h.Name, "./"), "/")
+		if !ok || rest == "" {
+			continue
+		}
+		rel := path.Clean(rest)
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
+			continue
+		}
+		out := &tar.Header{Typeflag: h.Typeflag, Name: rel, Linkname: h.Linkname, Mode: h.Mode & 0o777, ModTime: h.ModTime}
+		switch h.Typeflag {
+		case tar.TypeDir:
+			out.Name += "/"
+		case tar.TypeReg:
+			if size += h.Size; size > max {
+				return fmt.Errorf("the repo is over %d MB (WORKSHOP_MAX_IN_MB)", max>>20)
+			}
+			out.Size = h.Size
+		case tar.TypeSymlink:
+		default:
+			continue
+		}
+		if err := tw.WriteHeader(out); err != nil {
+			return err
+		}
+		if out.Size > 0 {
+			if _, err := io.CopyN(tw, tr, out.Size); err != nil {
+				return err
+			}
+		}
+	}
 }

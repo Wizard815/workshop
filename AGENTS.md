@@ -21,7 +21,7 @@ Docker (root inside the container so it can enforce cgroups; runs are user-names
 
 ## Rules
 
-- **Never the host's Docker.** Local runs go only to Workshop's own Docker inside its container (userns-remap: root in a run is an unprivileged id). The app reaches that Docker only through `internal/guard`, which passes the calls Workshop makes and checks every create and exec (no privileged, mounts, host namespaces or extra caps; limits always). A new Docker call or HostConfig field needs a guard change and a guard test. No host socket, no host folders in runs.
+- **Never the host's Docker.** Local runs go only to Workshop's own Docker inside its container (userns-remap: root in a run is an unprivileged id). The app reaches that Docker only through `internal/guard`, which passes the calls Workshop makes and checks every create and exec (no privileged, mounts, host namespaces or extra caps; limits always). A new Docker call or HostConfig field needs a guard change and a guard test. Image builds (stations) are the legacy builder only, tagged `localhost/station/…`, with CPU and memory limits and no keys in the context. No host socket, no host folders in runs.
 - **Limits are Workshop's, per key.** Every caller has its own key and limits (`WORKSHOP_KEY_<NAME>`, `WORKSHOP_LIMITS_<NAME>`); Workshop never trusts a caller to say who the person is. Keys are kept as hashes.
 - **A caller sees only its own runs.** The owner and the read key see all. Listings carry no logs (they can hold secrets).
 - **Runs stay locked down:** all capabilities dropped except what package managers need, `no-new-privileges`, CPU, memory, pids and shm limits, low CPU weight and high OOM score. Files are copied in, never mounted.

@@ -80,7 +80,15 @@ type Run struct {
 	CoresNow    float64 `json:"cores_now,omitempty"`
 	MemoryMBNow float64 `json:"memory_mb_now,omitempty"`
 	LogBytes    int64   `json:"log_bytes"`
-	OutBytes    int64   `json:"out_bytes,omitempty"`
+	// Stations: the image Workshop built (removed when the run ends) and the
+	// workspace's own web port while it is up.
+	Built       string `json:"built,omitempty"`
+	PreviewPort int    `json:"preview_port,omitempty"`
+	// What a build may add from the image, and whether it may use a network.
+	AutoPorts   bool  `json:"auto_ports,omitempty"`
+	AutoPreview bool  `json:"auto_preview,omitempty"`
+	NoBuildNet  bool  `json:"no_build_net,omitempty"`
+	OutBytes    int64 `json:"out_bytes,omitempty"`
 
 	// Held runs: Hold waits for a release, StartAt for that time (unix).
 	Hold    bool  `json:"hold,omitempty"`
@@ -817,6 +825,10 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 	}
 	autoGPU := sp.GPU == "" || sp.GPU == "auto" || sp.GPU == "gpu"
 	autoSize := sp.CPUs == 0 && sp.MemoryMB == 0
+	sp, err := s.placeStation(sp)
+	if err != nil {
+		return Run{}, err
+	}
 	// One pick at a time, until the run is in s.runs, so two runs can't
 	// both take the last slot on a GPU.
 	s.pickMu.Lock()
@@ -861,13 +873,22 @@ func (s *Shop) submit(ctx context.Context, c Caller, sp Spec, retryOf, gpuWhy st
 		return Run{}, fmt.Errorf("asked for %v CPUs and %d MB, but Workshop's Docker has %v CPUs and %d MB in all", sp.CPUs, sp.MemoryMB, s.cfg.TotalCPUs, s.cfg.TotalMemoryMB)
 	}
 	now := s.now()
-	r := &Run{ID: newID(), Caller: c.Name, Kind: "job", Backend: backend, State: Queued, Spec: sp, Created: unix(now),
+	id := newID()
+	if sp.Build != "" {
+		sp.Image = stationImage(c.Name, sp.Repo, id)
+	}
+	r := &Run{ID: id, Caller: c.Name, Kind: "job", Backend: backend, State: Queued, Spec: sp, Created: unix(now),
 		AutoGPU: autoGPU, AutoSize: autoSize, RetryOf: retryOf, GPUReason: gpuWhy, GPUPicked: picked, Node: node}
 	if backend == "node" {
 		r.Runner = node
 	}
 	if sp.Keep {
 		r.Kind = "workspace"
+	}
+	if sp.Build != "" {
+		r.AutoPorts = sp.Keep && (c.Owner || c.Limits.Ports)
+		r.AutoPreview = r.AutoPorts && (c.Owner || c.Limits.Preview) && len(s.cfg.PreviewPorts) > 0
+		r.NoBuildNet = !c.Owner && !c.Limits.Network
 	}
 	if hold || startAt > 0 {
 		r.State, r.Hold, r.StartAt = Held, hold, startAt
@@ -1206,6 +1227,7 @@ func (s *Shop) tend() {
 	if s.dk == nil {
 		return
 	}
+	s.removeBuilt()
 	now := unix(s.now())
 	s.mu.Lock()
 	var pause, expire []Run
@@ -1378,15 +1400,25 @@ func (s *Shop) runLocal(id string) {
 	}()
 	fail := func(msg string) { s.end(id, Errored, msg, nil) }
 
-	s.set(id, func(x *Run) { x.Started = unix(s.now()); x.Note = "pulling " + r.Spec.Image })
-	pctx, pcancel := context.WithTimeout(ctx, 30*time.Minute)
-	err := s.dk.Pull(pctx, r.Spec.Image)
-	pcancel()
-	if err != nil {
-		fail("couldn't get the image: " + err.Error())
-		return
+	var start string
+	if r.Spec.Build != "" {
+		s.set(id, func(x *Run) { x.Started = unix(s.now()); x.Note = "building " + r.Spec.Repo })
+		var err error
+		if r, start, err = s.buildStation(ctx, r); err != nil {
+			fail("couldn't build the image: " + err.Error())
+			return
+		}
+	} else {
+		s.set(id, func(x *Run) { x.Started = unix(s.now()); x.Note = "pulling " + r.Spec.Image })
+		pctx, pcancel := context.WithTimeout(ctx, 30*time.Minute)
+		err := s.dk.Pull(pctx, r.Spec.Image)
+		pcancel()
+		if err != nil {
+			fail("couldn't get the image: " + err.Error())
+			return
+		}
 	}
-	in, err := s.inTar(ctx, r)
+	in, err := s.stationIn(ctx, r, start)
 	if err != nil {
 		fail(err.Error())
 		return

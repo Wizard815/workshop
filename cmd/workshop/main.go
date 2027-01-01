@@ -90,6 +90,7 @@ func main() {
 	rcancel()
 	ctx, stop := context.WithCancel(context.Background())
 	go s.Loop(ctx)
+	go s.Previews(ctx)
 
 	gw := gateway.New(gateway.Options{App: "workshop", Timeout: time.Duration(cfg.MaxMinutes)*time.Minute + cfg.QueueWait + 10*time.Minute},
 		s.GatewayKeys(), &shop.GatewayBackend{S: s})

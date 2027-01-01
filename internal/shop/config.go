@@ -83,6 +83,8 @@ type Config struct {
 	MaxInMB     int64         // repo + files sent into a run
 	MaxOutMB    int64         // /work/out brought back
 	KeepRuns    int           // finished runs kept on disk
+	// Ports of their own for workspaces' web pages (preview.go); none = off.
+	PreviewPorts []int
 }
 
 // ParseLimits reads "cpus=2,memory_mb=4096,gpus=mi50|p4,runs=2,minutes=30,
@@ -141,8 +143,14 @@ func ParseLimits(s string) (Limits, error) {
 			l.Nodes = list()
 		case "ports":
 			l.Ports = v == "on" || v == "1" || v == "true" || v == "yes"
+		case "build":
+			l.Build = v == "on" || v == "1" || v == "true" || v == "yes"
+		case "preview":
+			l.Preview = v == "on" || v == "1" || v == "true" || v == "yes"
+		case "settings":
+			l.Settings = list()
 		default:
-			return l, fmt.Errorf("%q: unknown limit (cpus, memory_mb, gpus, runs, per_hour, minutes, workspaces, schedules, hours, images, network, backends, ports)", k)
+			return l, fmt.Errorf("%q: unknown limit (cpus, memory_mb, gpus, runs, per_hour, minutes, workspaces, schedules, hours, images, network, backends, ports, build, preview, settings)", k)
 		}
 		if err != nil {
 			return l, fmt.Errorf("%s=%s: %v", k, v, err)

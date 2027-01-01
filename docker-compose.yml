@@ -16,6 +16,8 @@ services:
     #   - /dev/dri
     ports:
       - "${WORKSHOP_PORT:-8175}:8175"
+      # Stations' own web pages: uncomment and set WORKSHOP_PREVIEW_PORTS=8720-8729 (docs/stations.md).
+      # - "8720-8729:8720-8729"
     env_file: .env
     # Every run lives inside this container, so these caps hold for all runs
     # together: tests can't take more than this from the rest of the server,

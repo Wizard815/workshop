@@ -20,6 +20,8 @@ type Client struct {
 	URL   string // e.g. http://Forgejo:3000
 	Token string
 	HTTP  *http.Client
+	// SyncEvery is how often Sync looks (tests); 0 = 2 s.
+	SyncEvery time.Duration
 }
 
 // Error is a non-2xx answer.
@@ -255,4 +257,47 @@ func escapePath(p string) string {
 		parts[i] = url.PathEscape(s)
 	}
 	return strings.Join(parts, "/")
+}
+
+// Sync pulls a mirror's upstream now and waits for it (Forgejo syncs in the
+// background). It says false for a repo that is not a mirror.
+func (c *Client) Sync(ctx context.Context, repo string) (bool, error) {
+	o, n, err := split(repo)
+	if err != nil {
+		return false, err
+	}
+	type info struct {
+		Mirror  bool   `json:"mirror"`
+		Updated string `json:"mirror_updated"`
+	}
+	path := "/repos/" + o + "/" + n
+	var before info
+	if err := c.json(ctx, http.MethodGet, path, nil, &before); err != nil || !before.Mirror {
+		return false, err
+	}
+	if err := c.json(ctx, http.MethodPost, path+"/mirror-sync", nil, nil); err != nil {
+		return false, err
+	}
+	for range 60 {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(c.syncEvery()):
+		}
+		var now info
+		if err := c.json(ctx, http.MethodGet, path, nil, &now); err != nil {
+			return false, err
+		}
+		if now.Updated != before.Updated {
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("the mirror of %s did not finish syncing", repo)
+}
+
+func (c *Client) syncEvery() time.Duration {
+	if c.SyncEvery > 0 {
+		return c.SyncEvery
+	}
+	return 2 * time.Second
 }
