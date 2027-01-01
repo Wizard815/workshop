@@ -22,7 +22,10 @@ flowchart LR
 3. On the PC: `cd deploy/node`, `cp .env.example .env`, then set
    `WORKSHOP_HUB_URL`, `WORKSHOP_NODE_NAME=codebox`, the same key as
    `WORKSHOP_NODE_KEY`, and how much it lends (`WORKSHOP_TOTAL_CPUS`,
-   `WORKSHOP_TOTAL_MEMORY_MB`). Then `docker compose up -d --build`.
+   `WORKSHOP_TOTAL_MEMORY_MB`). If the PC uses systemd-resolved
+   (`/etc/resolv.conf` says `127.0.0.53`), also set `WORKSHOP_DNS` to your DNS
+   server, or runs with a network can't look up names. Then
+   `docker compose up -d --build`.
 4. The node shows on the dashboard under the budget bar, and in
    `GET /api/nodes`. `docker logs workshop-node` says when it connects.
 

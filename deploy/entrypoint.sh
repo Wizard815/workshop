@@ -63,7 +63,12 @@ guarded=${WORKSHOP_DOCKER_HOST#unix://}
 # has and falls back to 8.8.8.8, which a LAN that forces its own DNS refuses.
 # WORKSHOP_DNS (comma list) sets it; else the host's servers Docker names in
 # resolv.conf ("ExtServers: [host(192.168.20.1)]").
-dns=${WORKSHOP_DNS:-$(sed -n 's/.*ExtServers: \[\(.*\)\].*/\1/p' /etc/resolv.conf | tr ' ' '\n' | sed -n 's/^host(\(.*\))$/\1/p' | paste -sd, -)}
+# A loopback address there is the host's own stub (systemd-resolved's
+# 127.0.0.53): runs can't reach it, so it is left out.
+dns=${WORKSHOP_DNS:-$(sed -n 's/.*ExtServers: \[\(.*\)\].*/\1/p' /etc/resolv.conf | tr ' ' '\n' | sed -n 's/^host(\(.*\))$/\1/p' | grep -Ev '^(127\.|::1$)' | paste -sd, -)}
+if [ -z "$dns" ] && grep -Eq 'ExtServers: \[.*host\((127\.|::1)' /etc/resolv.conf; then
+  echo "workshop: this host's DNS server is a loopback stub runs can't reach; set WORKSHOP_DNS to your DNS server" >&2
+fi
 dnsflags=
 for d in $(echo "$dns" | tr ',' ' '); do dnsflags="$dnsflags --dns=$d"; done
 sh -c '[ -n "$1" ] && echo $$ > "$1"; shift; exec "$@"' sh "${docker_cg:-}" \
